@@ -1,0 +1,4 @@
+{"page":"home","preset":"mobile","lighthouse":"13.9.0","fetchTime":"2026-12-17T21:44:36.160Z","performance":100,"accessibility":100,"best_practices":100,"seo":100,"fcp_ms":803,"lcp_ms":803,"tbt_ms":54,"cls":0}
+{"page":"home","preset":"desktop","lighthouse":"13.9.0","fetchTime":"2026-12-17T21:44:46.750Z","performance":100,"accessibility":100,"best_practices":100,"seo":100,"fcp_ms":221,"lcp_ms":221,"tbt_ms":0,"cls":0}
+{"page":"login","preset":"mobile","lighthouse":"13.9.0","fetchTime":"2026-12-17T21:44:56.838Z","performance":100,"accessibility":100,"best_practices":100,"seo":100,"fcp_ms":770,"lcp_ms":770,"tbt_ms":74,"cls":0}
+{"page":"login","preset":"desktop","lighthouse":"13.9.0","fetchTime":"2026-12-17T21:45:11.377Z","performance":100,"accessibility":100,"best_practices":100,"seo":100,"fcp_ms":219,"lcp_ms":219,"tbt_ms":0,"cls":0}

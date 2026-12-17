@@ -15,7 +15,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <header className="border-b border-slate-200 bg-white">
           <nav className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3" aria-label="Main">
             <Link href="/" className="text-lg font-semibold text-brand-900">
-              NoteFlow <span className="text-brand-600">AI</span>
+              NoteFlow <span className="text-brand-700">AI</span>
             </Link>
             <div className="flex items-center gap-4 text-sm">
               <Link href="/dashboard" className="text-slate-700 hover:text-slate-950">
