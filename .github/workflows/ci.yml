@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.76.1@sha256:790fd66d1697395d8693d1acaa1ea702406a20f109b6fc7bac8db623eca6c06c
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+
+jobs:
+  checks:
+    name: Lint, types, unit tests, build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.24.0
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: npm audit (runtime dependencies)
+        run: npm audit --omit=dev --audit-level=high
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test:unit
+      - name: next build
+        run: npm run build
+
+  stack:
+    name: Integration (RLS, webhook, AI limits) and Playwright e2e on the self-hosted stack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Generate a .env with random secrets (stripe-mock and fake LLM)
+        run: |
+          node scripts/gen-env.mjs --out .env
+          {
+            echo "COMPOSE_PROJECT_NAME=aisaas-ci"
+            echo "DEV_UID=$(id -u)"
+            echo "DEV_GID=$(id -g)"
+            echo "FAKE_LLM_URL=http://fake-llm:8080/v1"
+          } >> .env
+      - name: Install dependencies in the toolbox container
+        run: docker compose --profile tools run --rm -T toolbox npm ci --no-audit --no-fund
+      - name: Build and start the stack
+        run: |
+          docker compose --profile mock up -d --build
+          for i in $(seq 1 60); do
+            state=$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose ps -q web)")
+            [ "$state" = healthy ] && break
+            sleep 5
+          done
+          docker compose --profile mock ps
+          [ "$state" = healthy ]
+      - name: Scan the app image (Trivy, HIGH and CRITICAL with a fix)
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image \
+            --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            --no-progress aisaas-app:local
+      - name: Unit and integration tests with coverage
+        run: docker compose --profile tools run --rm -T toolbox npx vitest run --project unit --project integration --coverage
+      - name: Playwright e2e (sign-up, checkout, AI summary)
+        run: docker compose --profile e2e run --rm -T -e CI=true e2e npx playwright test
+      - name: Logs on failure
+        if: failure()
+        run: docker compose --profile mock logs --no-color --tail 200
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports
+          path: |
+            coverage/coverage-summary.json
+            playwright-report/
+            test-results/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: gitleaks (full history)
+        run: |
+          docker run --rm -v "$PWD:/repo" \
+            -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/repo \
+            "$GITLEAKS_IMAGE" git /repo --redact --no-banner --exit-code 1

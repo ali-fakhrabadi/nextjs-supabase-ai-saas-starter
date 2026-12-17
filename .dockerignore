@@ -1,0 +1,15 @@
+.git
+.github
+.next
+node_modules
+.npm-cache
+coverage
+playwright-report
+test-results
+docs
+e2e
+tests
+*.md
+.env
+.env.*
+!.env.example

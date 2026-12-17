@@ -1,0 +1,251 @@
+# Self-hosted stack: Next.js app + Supabase (Postgres, GoTrue, PostgREST, gateway).
+# Only the app is published, on ${APP_BIND}:${APP_PORT} (127.0.0.1 by default). Postgres and the
+# Supabase API stay on the internal `backend` network.
+#
+#   node scripts/gen-env.mjs            # .env with random secrets (stripe-mock + fake LLM)
+#   docker compose --profile mock up -d --build
+#
+# Profiles: `mock` adds stripe-mock and the fake LLM (CI, offline demos); `tools` adds a Node
+# toolbox for tests; `e2e` adds the Playwright runner.
+
+name: ${COMPOSE_PROJECT_NAME:-aisaas}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  db:
+    image: supabase/postgres:17.12.0.010
+    restart: unless-stopped
+    logging: *logging
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf", "-c", "log_min_messages=fatal"]
+    environment:
+      POSTGRES_HOST: /var/run/postgresql
+      PGPORT: "5432"
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: postgres
+      PGDATABASE: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/gen-env.mjs}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?run scripts/gen-env.mjs}
+      JWT_EXP: "3600"
+    volumes:
+      - ./docker/db/roles.sql:/docker-entrypoint-initdb.d/init-scripts/99-roles.sql:ro
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-h", "localhost"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+      start_interval: 2s
+    networks: [backend]
+
+  auth:
+    image: supabase/gotrue:v2.200.0
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: "9999"
+      API_EXTERNAL_URL: ${SITE_URL}/auth/v1
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${POSTGRES_PASSWORD}@db:5432/postgres
+      GOTRUE_SITE_URL: ${SITE_URL}
+      GOTRUE_URI_ALLOW_LIST: ${SITE_URL}/**
+      GOTRUE_DISABLE_SIGNUP: "false"
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_DEFAULT_GROUP_NAME: authenticated
+      GOTRUE_JWT_EXP: "3600"
+      GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: "false"
+      GOTRUE_MAILER_AUTOCONFIRM: ${AUTH_AUTOCONFIRM:-false}
+      GOTRUE_PASSWORD_MIN_LENGTH: "10"
+      GOTRUE_SMTP_HOST: ${SMTP_HOST:-}
+      GOTRUE_SMTP_PORT: ${SMTP_PORT:-587}
+      GOTRUE_SMTP_USER: ${SMTP_USER:-}
+      GOTRUE_SMTP_PASS: ${SMTP_PASS:-}
+      GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-}
+      GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-}
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9999/health"]
+      start_period: 60s
+      start_interval: 2s
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks: [backend]
+
+  migrate:
+    image: supabase/postgres:17.12.0.010
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+      auth:
+        condition: service_healthy
+    entrypoint: ["sh", "/scripts/migrate.sh"]
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      PGDATABASE: postgres
+    volumes:
+      - ./scripts/migrate.sh:/scripts/migrate.sh:ro
+      - ./supabase/migrations:/migrations:ro
+    networks: [backend]
+
+  rest:
+    image: postgrest/postgrest:v16.8
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      PGRST_DB_URI: postgres://authenticator:${POSTGRES_PASSWORD}@db:5432/postgres
+      PGRST_DB_SCHEMAS: public
+      PGRST_DB_ANON_ROLE: anon
+      PGRST_JWT_SECRET: ${JWT_SECRET}
+      PGRST_DB_USE_LEGACY_GUCS: "false"
+      PGRST_DB_MAX_ROWS: "1000"
+      PGRST_OPENAPI_MODE: disabled
+    networks: [backend]
+
+  gateway:
+    image: nginx:1.30.9-alpine
+    restart: unless-stopped
+    logging: *logging
+    depends_on: [auth, rest]
+    environment:
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY:?run scripts/gen-env.mjs}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY:?run scripts/gen-env.mjs}
+      NGINX_ENVSUBST_FILTER: ^SUPABASE_
+    volumes:
+      - ./docker/gateway/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8000/health"]
+      start_period: 30s
+      start_interval: 1s
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks: [backend]
+
+  web:
+    build:
+      context: .
+    image: ${APP_IMAGE:-aisaas-app:local}
+    restart: unless-stopped
+    logging: *logging
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      SITE_URL: ${SITE_URL}
+      SUPABASE_URL: ${SUPABASE_URL:-http://gateway:8000}
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:?set STRIPE_SECRET_KEY}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:?set STRIPE_WEBHOOK_SECRET}
+      STRIPE_PRICE_PRO: ${STRIPE_PRICE_PRO:?set STRIPE_PRICE_PRO}
+      STRIPE_API_BASE: ${STRIPE_API_BASE:-}
+      AI_BASE_URL: ${AI_BASE_URL}
+      AI_API_KEY: ${AI_API_KEY:-}
+      AI_MODEL: ${AI_MODEL}
+      AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-120000}
+      AI_JSON_MODE: ${AI_JSON_MODE:-true}
+      AI_EXTRA_BODY: ${AI_EXTRA_BODY:-}
+    ports:
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"
+    read_only: true
+    tmpfs:
+      - /app/.next/cache:uid=1001,gid=1001,mode=0755
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    networks: [backend, edge]
+
+  stripe-mock:
+    image: stripe/stripe-mock:v0.208.0
+    profiles: [mock]
+    restart: unless-stopped
+    networks: [backend]
+
+  fake-llm:
+    image: node:24.24.0-alpine3.24
+    profiles: [mock]
+    restart: unless-stopped
+    command: ["node", "/srv/server.mjs"]
+    environment:
+      FAKE_LLM_API_KEY: ${AI_API_KEY:-}
+    volumes:
+      - ./docker/fake-llm/server.mjs:/srv/server.mjs:ro
+    networks: [backend]
+
+  toolbox:
+    image: node:24.24.0-alpine3.24
+    profiles: [tools]
+    user: "${DEV_UID:-1000}:${DEV_GID:-1000}"
+    working_dir: /work
+    environment:
+      HOME: /tmp
+      npm_config_cache: /work/.npm-cache
+      SUPABASE_URL: http://gateway:8000
+      SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET}
+      STRIPE_PRICE_PRO: ${STRIPE_PRICE_PRO}
+      STRIPE_API_BASE: ${STRIPE_API_BASE:-}
+      SITE_URL: ${SITE_URL}
+      APP_URL: http://web:3000
+      FAKE_LLM_URL: ${FAKE_LLM_URL:-}
+      FAKE_LLM_KEY: ${AI_API_KEY:-}
+    volumes:
+      - .:/work
+    networks: [backend, edge]
+
+  e2e:
+    image: mcr.microsoft.com/playwright:v1.66.0-noble
+    profiles: [e2e]
+    user: "${DEV_UID:-1000}:${DEV_GID:-1000}"
+    working_dir: /work
+    ipc: host
+    # Shares the web container's network namespace so the browser opens http://localhost:3000:
+    # current Chromium upgrades plain-HTTP navigations to any other host name to HTTPS.
+    network_mode: "service:web"
+    environment:
+      HOME: /tmp
+      CI: ${CI:-}
+      BASE_URL: http://localhost:3000
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET}
+      STRIPE_PRICE_PRO: ${STRIPE_PRICE_PRO}
+      DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
+      E2E_AI_TIMEOUT_MS: ${E2E_AI_TIMEOUT_MS:-60000}
+    volumes:
+      - .:/work
+
+volumes:
+  db-data:
+
+networks:
+  backend:
+    internal: true
+  edge: {}
