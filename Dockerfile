@@ -21,7 +21,11 @@ ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3000 \
     HOSTNAME=0.0.0.0
+# npm, npx, yarn and corepack are not needed at runtime; removing them also removes their
+# bundled dependencies (for example node-tar) from the image.
 RUN apk upgrade --no-cache \
+ && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx \
+           /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-* \
  && addgroup -S -g 1001 app \
  && adduser -S -u 1001 -G app app
 COPY --from=build --chown=app:app /app/.next/standalone ./
