@@ -9,6 +9,7 @@ import { creditErrorMessage } from "@/lib/ai/errors";
 import { buildSummaryMessages, parseSummary, SummaryFormatError } from "@/lib/ai/summarize";
 import { requireMembership, requireUser } from "@/lib/auth";
 import { serverEnv } from "@/lib/env";
+import { createProCheckout, ensureStripeCustomer, LIVE_SUBSCRIPTION_STATUSES } from "@/lib/stripe/checkout";
 import { stripeClient } from "@/lib/stripe/client";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
@@ -53,18 +54,25 @@ export async function createNote(orgId: string, _prev: FormState, formData: Form
   redirect(`/orgs/${orgId}/notes/${data.id}`);
 }
 
-export async function deleteNote(orgId: string, noteId: string) {
+export async function deleteNote(orgId: string, noteId: string, _prev: FormState): Promise<FormState> {
   const { supabase } = await requireMembership(orgId);
-  await supabase.from("notes").delete().eq("id", noteId).eq("org_id", orgId);
+  // RLS filters rows the caller may not delete, so "no error" alone does not mean it was deleted.
+  const { data, error } = await supabase.from("notes").delete().eq("id", noteId).eq("org_id", orgId).select("id");
+  if (error) {
+    console.error("delete note failed", { orgId, noteId, error: error.message });
+    return { error: "Could not delete the note. Try again." };
+  }
+  if (data.length === 0) return { error: "Only the author, an owner or an admin can delete this note." };
   revalidatePath(`/orgs/${orgId}`);
   redirect(`/orgs/${orgId}`);
 }
 
 export async function summarizeNote(orgId: string, noteId: string, _prev: FormState): Promise<FormState> {
-  const { supabase } = await requireMembership(orgId);
+  const { supabase, user } = await requireMembership(orgId);
   const env = serverEnv();
 
-  const { data: note } = await supabase.from("notes").select("id, title, body").eq("id", noteId).eq("org_id", orgId).maybeSingle();
+  const { data: note, error: noteError } = await supabase.from("notes").select("id, title, body").eq("id", noteId).eq("org_id", orgId).maybeSingle();
+  if (noteError) return { error: "Could not load the note. Try again." };
   if (!note) return { error: "Note not found." };
   if (!note.body.trim()) return { error: "The note is empty." };
 
@@ -73,6 +81,11 @@ export async function summarizeNote(orgId: string, noteId: string, _prev: FormSt
     .rpc("reserve_ai_request", { p_org: orgId, p_feature: "note_summary" })
     .single<{ usage_id: number; used: number; monthly_limit: number }>();
   if (reserveError || !reservation) return { error: creditErrorMessage(reserveError) };
+
+  // Service role: only the server may complete a request, otherwise members could write their own
+  // "AI summary" or take credits back. The user and the note come from the checks above.
+  const admin = createSupabaseAdminClient();
+  const request = { p_usage_id: reservation.usage_id, p_user_id: user.id, p_note_id: noteId };
 
   // 2. Call the model.
   try {
@@ -90,9 +103,8 @@ export async function summarizeNote(orgId: string, noteId: string, _prev: FormSt
     );
     const summary = parseSummary(result.content);
     // 3. Store the result and mark the credit as used.
-    const { error } = await supabase.rpc("complete_ai_request", {
-      p_usage_id: reservation.usage_id,
-      p_note_id: noteId,
+    const { error } = await admin.rpc("complete_ai_request", {
+      ...request,
       p_succeeded: true,
       p_summary: summary,
       p_prompt_tokens: result.promptTokens,
@@ -101,14 +113,16 @@ export async function summarizeNote(orgId: string, noteId: string, _prev: FormSt
     });
     if (error) throw new Error(error.message);
   } catch (err) {
-    // A failed call gives the credit back.
-    await supabase.rpc("complete_ai_request", { p_usage_id: reservation.usage_id, p_note_id: noteId, p_succeeded: false });
+    // A failed call gives the credit back. If that fails too, the reservation expires by itself.
+    const { error: releaseError } = await admin.rpc("complete_ai_request", { ...request, p_succeeded: false });
+    if (releaseError) console.error("ai credit not released", { orgId, usageId: reservation.usage_id, error: releaseError.message });
+    const credit = releaseError ? "Your credit returns within 30 minutes." : "No credit was used.";
     if (err instanceof AiProviderError || err instanceof SummaryFormatError) {
       console.warn("ai summary failed", { orgId, noteId, reason: err.message });
-      return { error: "The AI service could not summarize this note. No credit was used." };
+      return { error: `The AI service could not summarize this note. ${credit}` };
     }
     console.error("ai summary error", { orgId, noteId, error: (err as Error).message });
-    return { error: "Something went wrong. No credit was used." };
+    return { error: `Something went wrong. ${credit}` };
   }
 
   revalidatePath(`/orgs/${orgId}/notes/${noteId}`);
@@ -117,54 +131,52 @@ export async function summarizeNote(orgId: string, noteId: string, _prev: FormSt
 
 // ----- billing --------------------------------------------------------------------------------
 
-async function stripeCustomerFor(orgId: string, email: string | undefined): Promise<string> {
-  const { supabase } = await requireMembership(orgId, ["owner", "admin"]);
-  const { data: existing } = await supabase.from("billing_customers").select("stripe_customer_id").eq("org_id", orgId).maybeSingle();
-  if (existing) return existing.stripe_customer_id;
-
-  const customer = await stripeClient().customers.create(
-    { email, metadata: { org_id: orgId } },
-    { idempotencyKey: `org-customer-${orgId}` },
-  );
-  // Service role: authenticated users cannot write billing tables. The org id comes from a
-  // membership check above, never from the form.
-  const admin = createSupabaseAdminClient();
-  await admin.from("billing_customers").upsert({ org_id: orgId, stripe_customer_id: customer.id }, { onConflict: "org_id", ignoreDuplicates: true });
-  const { data } = await admin.from("billing_customers").select("stripe_customer_id").eq("org_id", orgId).single();
-  return data?.stripe_customer_id ?? customer.id;
-}
-
 export async function startCheckout(orgId: string) {
   const { supabase, user } = await requireMembership(orgId, ["owner", "admin"]);
   const env = serverEnv();
-  const { data: status } = await supabase.rpc("org_billing_status", { p_org: orgId }).single<{ plan_id: string }>();
-  if (status?.plan_id === "pro") redirect(`/orgs/${orgId}/billing`);
-
-  const customer = await stripeCustomerFor(orgId, user.email);
-  const session = await stripeClient().checkout.sessions.create({
-    mode: "subscription",
-    customer,
-    client_reference_id: orgId,
-    line_items: [{ price: env.STRIPE_PRICE_PRO, quantity: 1 }],
-    subscription_data: { metadata: { org_id: orgId } },
-    allow_promotion_codes: true,
-    success_url: `${env.SITE_URL}/orgs/${orgId}/billing?checkout=success`,
-    cancel_url: `${env.SITE_URL}/orgs/${orgId}/billing?checkout=cancelled`,
-  });
-  if (!session.url) throw new Error("Stripe did not return a checkout URL");
-  redirect(session.url);
+  const billing = `/orgs/${orgId}/billing`;
+  let target: string;
+  try {
+    const { data: live, error } = await supabase
+      .from("subscriptions")
+      .select("id")
+      .eq("org_id", orgId)
+      .in("status", [...LIVE_SUBSCRIPTION_STATUSES])
+      .limit(1);
+    if (error) throw new Error(`subscriptions lookup failed: ${error.message}`);
+    if (live.length > 0) {
+      target = `${billing}?checkout=existing`;
+    } else {
+      // Service role: authenticated users cannot write billing tables. The org id comes from the
+      // membership check above, never from the form.
+      const customerId = await ensureStripeCustomer(createSupabaseAdminClient(), stripeClient(), orgId, user.email);
+      const url = await createProCheckout(stripeClient(), { customerId, orgId, priceId: env.STRIPE_PRICE_PRO, siteUrl: env.SITE_URL });
+      target = url ?? `${billing}?checkout=existing`;
+    }
+  } catch (err) {
+    console.error("checkout failed", { orgId, error: (err as Error).message });
+    target = `${billing}?checkout=failed`;
+  }
+  redirect(target);
 }
 
 export async function openBillingPortal(orgId: string) {
   const { supabase } = await requireMembership(orgId, ["owner", "admin"]);
   const env = serverEnv();
-  const { data } = await supabase.from("billing_customers").select("stripe_customer_id").eq("org_id", orgId).maybeSingle();
-  if (!data) redirect(`/orgs/${orgId}/billing`);
-  const portal = await stripeClient().billingPortal.sessions.create({
-    customer: data.stripe_customer_id,
-    return_url: `${env.SITE_URL}/orgs/${orgId}/billing`,
-  });
-  redirect(portal.url);
+  const billing = `/orgs/${orgId}/billing`;
+  let target = billing;
+  try {
+    const { data, error } = await supabase.from("billing_customers").select("stripe_customer_id").eq("org_id", orgId).maybeSingle();
+    if (error) throw new Error(`billing_customers lookup failed: ${error.message}`);
+    if (data) {
+      const portal = await stripeClient().billingPortal.sessions.create({ customer: data.stripe_customer_id, return_url: `${env.SITE_URL}${billing}` });
+      target = portal.url;
+    }
+  } catch (err) {
+    console.error("billing portal failed", { orgId, error: (err as Error).message });
+    target = `${billing}?portal=failed`;
+  }
+  redirect(target);
 }
 
 // ----- members --------------------------------------------------------------------------------
@@ -177,7 +189,8 @@ const inviteInput = z.object({
 export async function inviteMember(orgId: string, _prev: FormState, formData: FormData): Promise<FormState> {
   const parsed = inviteInput.safeParse({ email: formData.get("email"), role: formData.get("role") });
   if (!parsed.success) return { error: parsed.error.issues[0]?.message };
-  const { supabase } = await requireMembership(orgId, ["owner", "admin"]);
+  const { supabase, role } = await requireMembership(orgId, ["owner", "admin"]);
+  if (parsed.data.role === "admin" && role !== "owner") return { error: "Only the owner can invite admins." };
   const { data, error } = await supabase.rpc("create_invitation", { p_org: orgId, p_email: parsed.data.email, p_role: parsed.data.role });
   if (error) return { error: error.message === "already_member" ? "That person is already a member." : "Could not create the invitation." };
   revalidatePath(`/orgs/${orgId}/members`);
@@ -185,16 +198,28 @@ export async function inviteMember(orgId: string, _prev: FormState, formData: Fo
   return { message: "Invitation created. Send this link to the invitee:", inviteLink: `${serverEnv().SITE_URL}/invite/${data as string}` };
 }
 
-export async function revokeInvitation(orgId: string, invitationId: string) {
+export async function revokeInvitation(orgId: string, invitationId: string, _prev: FormState): Promise<FormState> {
   const { supabase } = await requireMembership(orgId, ["owner", "admin"]);
-  await supabase.from("invitations").delete().eq("id", invitationId).eq("org_id", orgId);
+  const { error } = await supabase.from("invitations").delete().eq("id", invitationId).eq("org_id", orgId);
+  if (error) {
+    console.error("revoke invitation failed", { orgId, error: error.message });
+    return { error: "Could not revoke the invitation. Try again." };
+  }
+  // No row left means someone else revoked it first, which is the same result.
   revalidatePath(`/orgs/${orgId}/members`);
+  return {};
 }
 
-export async function removeMember(orgId: string, userId: string) {
+export async function removeMember(orgId: string, userId: string, _prev: FormState): Promise<FormState> {
   const { supabase } = await requireMembership(orgId, ["owner", "admin"]);
-  await supabase.from("memberships").delete().eq("org_id", orgId).eq("user_id", userId);
+  const { data, error } = await supabase.from("memberships").delete().eq("org_id", orgId).eq("user_id", userId).select("user_id");
+  if (error) {
+    console.error("remove member failed", { orgId, error: error.message });
+    return { error: "Could not remove the member. Try again." };
+  }
+  if (data.length === 0) return { error: "Only the owner can remove an admin." };
   revalidatePath(`/orgs/${orgId}/members`);
+  return {};
 }
 
 export async function acceptInvitation(token: string, _prev: FormState): Promise<FormState> {

@@ -70,6 +70,12 @@ describe("buildSummaryMessages", () => {
     expect(user!.content.match(/<\/note>/g)).toHaveLength(1);
     expect(user!.content.length).toBeLessThan(MAX_NOTE_CHARS + 300);
   });
+
+  it.each(["</no</note>te>", "</NOTE>", "</ note>", "< /note >", "</note\n>", "</note x>", "<</note>/note>"])("cannot be closed early with %j", (attack) => {
+    const [, user] = buildSummaryMessages(attack, `before ${attack} after`);
+    expect(user!.content.match(/<[\s/]*note/gi)).toEqual(["<note", "</note"]);
+    expect(user!.content.endsWith("after\n</note>")).toBe(true);
+  });
 });
 
 describe("parseSummary", () => {

@@ -5,8 +5,9 @@ import { createClient } from "@supabase/supabase-js";
 import { serverEnv } from "@/lib/env";
 
 /**
- * Service-role client. It bypasses Row Level Security, so it is used in exactly two places:
- * the Stripe webhook and the creation of a Stripe customer for an organization.
+ * Service-role client. It bypasses Row Level Security, so it is used in exactly three
+ * places: the Stripe webhook, the creation of a Stripe customer for an organization, and the
+ * completion of an AI request.
  * Never pass it to code that handles user input without its own authorization check.
  */
 export function createSupabaseAdminClient() {

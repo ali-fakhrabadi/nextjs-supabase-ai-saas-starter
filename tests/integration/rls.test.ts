@@ -147,6 +147,105 @@ describe("roles inside an organization", () => {
   });
 });
 
+describe("only the owner decides who is an admin", () => {
+  let admin: TestUser;
+  let admin2: TestUser;
+  let member: TestUser;
+
+  const join = async (user: TestUser, role: string) => {
+    const { data: token, error } = await alice.client.rpc("create_invitation", { p_org: orgA, p_email: user.email, p_role: role });
+    expect(error).toBeNull();
+    expect((await user.client.rpc("accept_invitation", { p_token: token })).error).toBeNull();
+  };
+  const remove = (as: TestUser, target: TestUser) => as.client.from("memberships").delete().eq("org_id", orgA).eq("user_id", target.id).select("user_id");
+
+  beforeAll(async () => {
+    [admin, admin2, member] = await Promise.all([createUser("admin"), createUser("admin2"), createUser("member")]);
+    await join(admin, "admin");
+    await join(admin2, "admin");
+    await join(member, "member");
+  });
+
+  it("an admin invites members but not admins", async () => {
+    const asMember = await admin.client.rpc("create_invitation", { p_org: orgA, p_email: "m@example.com", p_role: "member" });
+    expect(asMember.error).toBeNull();
+    const asAdmin = await admin.client.rpc("create_invitation", { p_org: orgA, p_email: "a@example.com", p_role: "admin" });
+    expect(asAdmin.error?.message).toBe("owner_required");
+  });
+
+  it("an admin removes members but not admins or the owner; the owner removes admins", async () => {
+    expect((await remove(admin, admin2)).data).toEqual([]);
+    expect((await remove(admin, alice)).data).toEqual([]);
+    expect((await remove(admin, member)).data).toHaveLength(1);
+    expect((await remove(alice, admin2)).data).toHaveLength(1);
+  });
+
+  it("an admin can still leave", async () => {
+    expect((await admin.client.from("memberships").delete().eq("org_id", orgA).eq("user_id", admin.id)).error).toBeNull();
+    const { data } = await alice.client.from("memberships").select("user_id").eq("org_id", orgA).eq("user_id", admin.id);
+    expect(data).toEqual([]);
+  });
+});
+
+describe("deleting users", () => {
+  it("keeps the notes of a removed account, without an author", async () => {
+    const writer = await createUser("writer");
+    const { data: token } = await alice.client.rpc("create_invitation", { p_org: orgA, p_email: writer.email, p_role: "member" });
+    await writer.client.rpc("accept_invitation", { p_token: token });
+    const note = await createNote(writer, orgA, "Handover");
+    expect((await adminClient().auth.admin.deleteUser(writer.id)).error).toBeNull();
+    const { data } = await alice.client.from("notes").select("title, author_id").eq("id", note).single();
+    expect(data).toEqual({ title: "Handover", author_id: null });
+    expect((await alice.client.from("notes").delete().eq("id", note).select("id")).data).toHaveLength(1);
+  });
+
+  it("refuses to delete the owner of an organization until the organization is deleted", async () => {
+    const owner = await createUser("leaving-owner");
+    const org = await createOrg(owner, "Closing Down");
+    expect((await adminClient().auth.admin.deleteUser(owner.id)).error).not.toBeNull();
+    await expect(sql("delete from auth.users where id = $1", [owner.id])).rejects.toThrow("user_owns_organization");
+    expect((await owner.client.from("organizations").delete().eq("id", org)).error).toBeNull();
+    expect((await adminClient().auth.admin.deleteUser(owner.id)).error).toBeNull();
+  });
+});
+
+describe("tables and functions added later", () => {
+  it("every table in public has RLS enabled", async () => {
+    const { rows } = await sql("select relname from pg_class where relnamespace = 'public'::regnamespace and relkind in ('r', 'p') and not relrowsecurity");
+    expect(rows).toEqual([]);
+  });
+
+  it("start without any access for anon and authenticated", async () => {
+    const { rows } = await sql<{ role: string; tbl: boolean; seq: boolean; fn: boolean }>(
+      `select r as role,
+              has_table_privilege(r, 'public.later_table', 'select, insert, update, delete') as tbl,
+              has_sequence_privilege(r, 'public.later_table_id_seq', 'usage, select') as seq,
+              has_function_privilege(r, 'public.later_function()', 'execute') as fn
+         from unnest(array['anon', 'authenticated']) r`,
+      [],
+      `create table public.later_table (id serial primary key);
+       create function public.later_function() returns integer language sql as 'select 1';`,
+    );
+    expect(rows).toEqual([
+      { role: "anon", tbl: false, seq: false, fn: false },
+      { role: "authenticated", tbl: false, seq: false, fn: false },
+    ]);
+  });
+});
+
+describe("policies look the caller's organizations up once per query", () => {
+  it("does not call a function per row when reading notes", async () => {
+    const plan = await sql<{ "QUERY PLAN": string }>(
+      "explain (costs off) select id from public.notes",
+      [],
+      `select set_config('request.jwt.claims', '{"sub":"${alice.id}","role":"authenticated"}', true); set local role authenticated;`,
+    );
+    const text = plan.rows.map((r) => r["QUERY PLAN"]).join("\n");
+    expect(text).toContain("InitPlan");
+    expect(text).not.toMatch(/SubPlan|is_member|has_role/);
+  });
+});
+
 describe("billing tables cannot be written by users", () => {
   it("a user cannot grant their org a Pro subscription", async () => {
     const ins = await bob.client.from("subscriptions").insert({

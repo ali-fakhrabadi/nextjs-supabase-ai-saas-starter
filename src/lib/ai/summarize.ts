@@ -21,7 +21,9 @@ const SYSTEM_PROMPT = [
 
 /** Builds the chat messages. The note is length-capped and fenced so it cannot close the fence. */
 export function buildSummaryMessages(title: string, body: string): ChatMessage[] {
-  const clean = (s: string) => s.replaceAll(/<\/?note>/gi, "").slice(0, MAX_NOTE_CHARS);
+  // Replaces the "<" of anything that looks like a note tag. Deleting the tag instead would let
+  // "</no</note>te>" turn into a new "</note>".
+  const clean = (s: string) => s.replaceAll(/<(?=[\s/]*note)/gi, "\u2039").slice(0, MAX_NOTE_CHARS);
   return [
     { role: "system", content: SYSTEM_PROMPT },
     { role: "user", content: `Title: ${clean(title).slice(0, 200)}\n<note>\n${clean(body)}\n</note>` },

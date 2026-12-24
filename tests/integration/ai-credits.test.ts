@@ -2,7 +2,7 @@
 // even if the app has a bug or two requests race each other.
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { createNote, createOrg, createUser, makePro, sql, type TestUser } from "../helpers/supabase";
+import { adminClient, createNote, createOrg, createUser, makePro, sql, type TestUser } from "../helpers/supabase";
 
 let owner: TestUser;
 let teammate: TestUser;
@@ -10,7 +10,16 @@ let orgFree: string;
 let orgPro: string;
 let notePro: string;
 
+/** What the server does after the model answered: the service role completes for a given user. */
+const complete = (u: TestUser, args: Record<string, unknown>) => adminClient().rpc("complete_ai_request", { p_user_id: u.id, ...args });
 const reserve = (u: TestUser, org: string) => u.client.rpc("reserve_ai_request", { p_org: org, p_feature: "note_summary" });
+
+async function join(prefix: string): Promise<TestUser> {
+  const user = await createUser(prefix);
+  const { data } = await owner.client.rpc("create_invitation", { p_org: orgPro, p_email: user.email, p_role: "member" });
+  await user.client.rpc("accept_invitation", { p_token: data });
+  return user;
+}
 
 beforeAll(async () => {
   owner = await createUser("credits-owner");
@@ -83,7 +92,7 @@ describe("completing a request", () => {
     await user.client.rpc("accept_invitation", { p_token: token });
     const first = await reserve(user, orgPro);
     const usageId = (first.data as { usage_id: number }[])[0]!.usage_id;
-    const done = await user.client.rpc("complete_ai_request", { p_usage_id: usageId, p_note_id: notePro, p_succeeded: false });
+    const done = await complete(user, { p_usage_id: usageId, p_note_id: notePro, p_succeeded: false });
     expect(done.error).toBeNull();
     const status = await user.client.rpc("org_billing_status", { p_org: orgPro }).single<{ ai_used_this_month: number }>();
     expect(status.data!.ai_used_this_month).toBe(0);
@@ -93,7 +102,7 @@ describe("completing a request", () => {
     const res = await reserve(owner, orgPro);
     const usageId = (res.data as { usage_id: number }[])[0]!.usage_id;
     const summary = { summary: "Send the report.", action_items: ["send the report"] };
-    const done = await owner.client.rpc("complete_ai_request", {
+    const done = await complete(owner, {
       p_usage_id: usageId,
       p_note_id: notePro,
       p_succeeded: true,
@@ -105,20 +114,52 @@ describe("completing a request", () => {
     expect(done.error).toBeNull();
     const { data } = await owner.client.from("notes").select("summary").eq("id", notePro).single();
     expect(data!.summary).toEqual(summary);
-    const again = await owner.client.rpc("complete_ai_request", { p_usage_id: usageId, p_note_id: notePro, p_succeeded: true, p_summary: summary });
+    const again = await complete(owner, { p_usage_id: usageId, p_note_id: notePro, p_succeeded: true, p_summary: summary });
     expect(again.error?.message).toBe("usage_not_found");
   });
 
-  it("a user cannot complete someone else's reservation or write into another org's note", async () => {
+  it("a completion cannot use someone else's reservation or write into another org's note", async () => {
     const res = await reserve(owner, orgPro);
     const usageId = (res.data as { usage_id: number }[])[0]!.usage_id;
-    const stolen = await teammate.client.rpc("complete_ai_request", { p_usage_id: usageId, p_note_id: notePro, p_succeeded: true, p_summary: { summary: "x" } });
+    const stolen = await complete(teammate, { p_usage_id: usageId, p_note_id: notePro, p_succeeded: true, p_summary: { summary: "x" } });
     expect(stolen.error?.message).toBe("usage_not_found");
 
     const outsider = await createUser("credits-outsider");
     const outsiderOrg = await createOrg(outsider, "Outsider Org");
     const outsiderNote = await createNote(outsider, outsiderOrg, "Private");
-    const cross = await owner.client.rpc("complete_ai_request", { p_usage_id: usageId, p_note_id: outsiderNote, p_succeeded: true, p_summary: { summary: "x" } });
+    const cross = await complete(owner, { p_usage_id: usageId, p_note_id: outsiderNote, p_succeeded: true, p_summary: { summary: "x" } });
     expect(cross.error?.message).toBe("note_not_found");
+  });
+
+  it("members cannot complete requests themselves: no invented summaries, no early refunds", async () => {
+    const member = await join("credits-direct");
+    const res = await reserve(member, orgPro);
+    const usageId = (res.data as { usage_id: number }[])[0]!.usage_id;
+    const before = await owner.client.from("notes").select("summary").eq("id", notePro).single();
+    for (const args of [{ p_succeeded: true, p_summary: { summary: "invented", action_items: [] } }, { p_succeeded: false }]) {
+      const direct = await member.client.rpc("complete_ai_request", { p_usage_id: usageId, p_user_id: member.id, p_note_id: notePro, ...args });
+      expect(direct.error?.code).toBe("42501");
+    }
+    const after = await owner.client.from("notes").select("summary").eq("id", notePro).single();
+    expect(after.data).toEqual(before.data);
+    const { rows } = await sql<{ status: string }>("select status from public.ai_usage where id = $1", [usageId]);
+    expect(rows[0]!.status).toBe("reserved");
+  });
+
+  it("a reservation the server never completed stops counting after 30 minutes", async () => {
+    const member = await join("credits-stale");
+    const used = async () => {
+      const { data } = await member.client.rpc("org_billing_status", { p_org: orgPro }).single<{ ai_used_this_month: number }>();
+      return data!.ai_used_this_month;
+    };
+    const first = await reserve(member, orgPro);
+    const usageId = (first.data as { usage_id: number }[])[0]!.usage_id;
+    expect(await used()).toBe(1);
+    await sql("update public.ai_usage set created_at = now() - interval '31 minutes' where id = $1", [usageId]);
+    expect(await used()).toBe(0);
+    const next = await reserve(member, orgPro);
+    expect((next.data as { used: number }[])[0]!.used).toBe(1);
+    const late = await complete(member, { p_usage_id: usageId, p_note_id: notePro, p_succeeded: true, p_summary: { summary: "late" } });
+    expect(late.error?.message).toBe("usage_not_found");
   });
 });
