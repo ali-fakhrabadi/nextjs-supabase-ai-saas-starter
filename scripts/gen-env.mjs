@@ -51,6 +51,10 @@ if (mode === "mock") {
     STRIPE_WEBHOOK_SECRET: `whsec_${hex(24)}`,
     STRIPE_PRICE_PRO: "price_mock_pro_monthly",
     STRIPE_API_BASE: "http://stripe-mock:12111",
+    SMTP_HOST: "fake-smtp",
+    SMTP_PORT: "2525",
+    SMTP_ADMIN_EMAIL: "noreply@example.com",
+    SMTP_SENDER_NAME: "NoteFlow AI",
   });
 }
 

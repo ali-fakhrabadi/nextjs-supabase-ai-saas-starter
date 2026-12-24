@@ -14,7 +14,12 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
     <Card className="mx-auto max-w-md">
       <h1 className="mb-4 text-2xl font-semibold">Log in</h1>
       <AuthForm action={signIn} submitLabel="Log in" next={safeNextPath(next)} passwordAutoComplete="current-password" />
-      <p className="mt-4 text-sm text-slate-700">
+      <p className="mt-4 text-sm">
+        <Link href="/forgot-password" className="font-medium text-brand-700 underline">
+          Forgot your password?
+        </Link>
+      </p>
+      <p className="mt-2 text-sm text-slate-700">
         No account yet?{" "}
         <Link href="/signup" className="font-medium text-brand-700 underline">
           Sign up

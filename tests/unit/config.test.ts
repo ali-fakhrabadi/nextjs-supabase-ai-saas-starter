@@ -27,6 +27,11 @@ describe("serverEnv", () => {
     expect(env).toMatchObject({ AI_TIMEOUT_MS: 120_000, AI_JSON_MODE: true, AI_EXTRA_BODY: {}, STRIPE_API_BASE: "", AI_API_KEY: "" });
   });
 
+  it("allows auto-confirmed sign-ups only for local http", () => {
+    expect(serverEnv({ ...valid, SITE_URL: "http://localhost:3000", AUTH_AUTOCONFIRM: "true" }).AUTH_AUTOCONFIRM).toBe(true);
+    expect(serverEnv(valid).AUTH_AUTOCONFIRM).toBe(false);
+  });
+
   it("parses AI_EXTRA_BODY, AI_JSON_MODE and AI_TIMEOUT_MS", () => {
     const env = serverEnv({ ...valid, AI_EXTRA_BODY: '{"options":{"num_ctx":8192,"num_thread":8}}', AI_JSON_MODE: "false", AI_TIMEOUT_MS: "600000" });
     expect(env.AI_EXTRA_BODY).toEqual({ options: { num_ctx: 8192, num_thread: 8 } });
@@ -39,6 +44,7 @@ describe("serverEnv", () => {
     ["a webhook secret without whsec_", { STRIPE_WEBHOOK_SECRET: "abc" }, "STRIPE_WEBHOOK_SECRET"],
     ["AI_EXTRA_BODY that is not an object", { AI_EXTRA_BODY: "[1,2]" }, "AI_EXTRA_BODY"],
     ["AI_EXTRA_BODY that is not JSON", { AI_EXTRA_BODY: "{oops" }, "AI_EXTRA_BODY"],
+    ["auto-confirmed sign-ups on an https site", { AUTH_AUTOCONFIRM: "true" }, "AUTH_AUTOCONFIRM"],
     ["a live key pointed at stripe-mock", { STRIPE_SECRET_KEY: "sk_live_123", STRIPE_API_BASE: "http://stripe-mock:12111" }, "STRIPE_API_BASE"],
   ])("rejects %s and names the key, not the value", (_name, patch, key) => {
     let message = "";

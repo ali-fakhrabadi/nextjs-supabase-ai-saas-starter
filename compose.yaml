@@ -5,7 +5,7 @@
 #   node scripts/gen-env.mjs            # .env with random secrets (stripe-mock + fake LLM)
 #   docker compose --profile mock up -d --build
 #
-# Profiles: `mock` adds stripe-mock and the fake LLM (CI, offline demos); `tools` adds a Node
+# Profiles: `mock` adds stripe-mock, the fake LLM and a fake mailbox (CI, offline demos); `tools` adds a Node
 # toolbox for tests; `e2e` adds the Playwright runner.
 
 name: ${COMPOSE_PROJECT_NAME:-aisaas}
@@ -75,8 +75,9 @@ services:
       GOTRUE_SMTP_PASS: ${SMTP_PASS:-}
       GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL:-}
       GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME:-}
-      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
-      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
+      # E-mail links open a page of the app: the Supabase API itself is not published.
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/confirm
+      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/confirm
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9999/health"]
       start_period: 60s
@@ -84,7 +85,8 @@ services:
       interval: 5s
       timeout: 5s
       retries: 30
-    networks: [backend]
+    # `backend` is internal and has no route out; `edge` lets GoTrue reach the SMTP server.
+    networks: [backend, edge]
 
   migrate:
     image: supabase/postgres:17.12.0.010
@@ -166,6 +168,7 @@ services:
       AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-120000}
       AI_JSON_MODE: ${AI_JSON_MODE:-true}
       AI_EXTRA_BODY: ${AI_EXTRA_BODY:-}
+      AUTH_AUTOCONFIRM: ${AUTH_AUTOCONFIRM:-false}
     ports:
       - "${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"
     read_only: true
@@ -196,6 +199,15 @@ services:
       FAKE_LLM_API_KEY: ${AI_API_KEY:-}
     volumes:
       - ./docker/fake-llm/server.mjs:/srv/server.mjs:ro
+    networks: [backend]
+
+  fake-smtp:
+    image: node:24.24.0-alpine3.24
+    profiles: [mock]
+    restart: unless-stopped
+    command: ["node", "/srv/server.mjs"]
+    volumes:
+      - ./docker/fake-smtp/server.mjs:/srv/server.mjs:ro
     networks: [backend]
 
   toolbox:
@@ -239,6 +251,8 @@ services:
       STRIPE_PRICE_PRO: ${STRIPE_PRICE_PRO}
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@db:5432/postgres
       E2E_AI_TIMEOUT_MS: ${E2E_AI_TIMEOUT_MS:-60000}
+      E2E_CONFIRM_EMAIL: ${E2E_CONFIRM_EMAIL:-}
+      FAKE_SMTP_URL: http://fake-smtp:8025
     volumes:
       - .:/work
 

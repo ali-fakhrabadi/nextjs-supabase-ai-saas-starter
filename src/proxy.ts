@@ -1,5 +1,8 @@
 import { createServerClient } from "@supabase/ssr";
+import { isAuthRetryableFetchError } from "@supabase/supabase-js";
 import { NextResponse, type NextRequest } from "next/server";
+
+import { sessionCookieOptions } from "@/lib/supabase/cookies";
 
 // Refreshes the Supabase session cookie on every page request and sends signed-out visitors of
 // /orgs to the login page. Authorization itself happens in the pages and in Postgres (RLS).
@@ -19,7 +22,7 @@ export async function proxy(request: NextRequest) {
         for (const { name, value } of cookiesToSet) request.cookies.set(name, value);
         response = NextResponse.next({ request });
         for (const { name, value, options } of cookiesToSet) {
-          response.cookies.set(name, value, options);
+          response.cookies.set(name, value, sessionCookieOptions(options, process.env.SITE_URL));
         }
       },
     },
@@ -27,7 +30,10 @@ export async function proxy(request: NextRequest) {
 
   const {
     data: { user },
+    error,
   } = await supabase.auth.getUser();
+  // The auth service is down, which does not mean the visitor is signed out: the page reports it.
+  if (isAuthRetryableFetchError(error)) return response;
 
   const path = request.nextUrl.pathname;
   if (!user && (path.startsWith("/orgs") || path === "/dashboard")) {

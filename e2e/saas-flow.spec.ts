@@ -42,6 +42,7 @@ test("sign-up, upgrade through Stripe Checkout, then use the AI feature", async 
     await expect(page.getByTestId("billing-plan")).toHaveText("Pro");
     await expect(page.getByTestId("subscription-status")).toHaveText("active");
     await expect(page.getByRole("button", { name: "Manage billing" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Upgrade to Pro" })).toBeHidden();
   });
 
   await test.step("summarize the note with AI", async () => {

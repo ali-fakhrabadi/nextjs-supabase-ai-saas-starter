@@ -77,6 +77,13 @@ jobs:
         run: docker compose --profile tools run --rm -T toolbox npx vitest run --project unit --project integration --coverage
       - name: Playwright e2e (sign-up, checkout, AI summary)
         run: docker compose --profile e2e run --rm -T -e CI=true e2e npx playwright test
+      - name: Playwright e2e with e-mail confirmation switched on
+        env:
+          AUTH_AUTOCONFIRM: "false"
+          E2E_CONFIRM_EMAIL: "1"
+        run: |
+          docker compose --profile mock up -d --wait auth web
+          docker compose --profile e2e run --rm -T -e CI=true e2e npx playwright test confirm-email
       - name: Logs on failure
         if: failure()
         run: docker compose --profile mock logs --no-color --tail 200
