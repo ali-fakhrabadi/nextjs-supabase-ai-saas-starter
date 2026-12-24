@@ -38,10 +38,18 @@ export const serverEnvSchema = z
     AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(900_000).default(120_000),
     AI_JSON_MODE: boolString,
     AI_EXTRA_BODY: jsonObject,
+    // What GoTrue runs with (compose.yaml passes the same variable to both).
+    AUTH_AUTOCONFIRM: z.enum(["true", "false", ""]).default("false").transform((v) => v === "true"),
   })
   .refine((env) => !(env.STRIPE_API_BASE && env.STRIPE_SECRET_KEY.includes("_live_")), {
     message: "a live Stripe key must not be combined with STRIPE_API_BASE",
     path: ["STRIPE_API_BASE"],
+  })
+  // Without confirmation anyone can register someone else's address, accept invitations sent to
+  // it, and find out which addresses have an account.
+  .refine((env) => !(env.AUTH_AUTOCONFIRM && env.SITE_URL.startsWith("https://")), {
+    message: "must be false when SITE_URL uses https; configure SMTP_* instead",
+    path: ["AUTH_AUTOCONFIRM"],
   });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

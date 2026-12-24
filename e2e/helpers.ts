@@ -73,3 +73,22 @@ export async function simulateStripeCheckout(page: Page, orgId: string, baseUrl:
     await route.fulfill({ status: 302, headers: { location: `${baseUrl}/orgs/${orgId}/billing?checkout=success` } });
   });
 }
+
+/** The link in the newest e-mail to an address, read from the fake mailbox (docker/fake-smtp). */
+export async function emailLink(to: string, path = "/auth/confirm"): Promise<string> {
+  let link = "";
+  await expect
+    .poll(
+      async () => {
+        const res = await fetch(`${process.env.FAKE_SMTP_URL}/messages?to=${encodeURIComponent(to)}`);
+        const messages = (await res.json()) as { source: string }[];
+        // Undo quoted-printable line breaks and "=3D", then HTML-escaped ampersands.
+        const body = (messages.at(-1)?.source ?? "").replace(/=\r\n/g, "").replace(/=3D/gi, "=").replaceAll("&amp;", "&");
+        link = /https?:\/\/[^\s"<>]+/.exec(body)?.[0] ?? "";
+        return link;
+      },
+      { message: `an e-mail with a link to ${path}` },
+    )
+    .toContain(path);
+  return link;
+}

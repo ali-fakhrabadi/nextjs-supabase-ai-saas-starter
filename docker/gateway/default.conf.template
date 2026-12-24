@@ -28,7 +28,7 @@ server {
         return 200 "ok\n";
     }
 
-    # E-mail links (confirmation, recovery) are opened in a browser without an API key.
+    # Browser redirects of GoTrue (OAuth, links to a published gateway) carry no API key.
     location ~ ^/auth/v1/(verify|callback|authorize)$ {
         proxy_pass http://auth:9999/$1$is_args$args;
     }

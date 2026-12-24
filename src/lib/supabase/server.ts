@@ -5,6 +5,8 @@ import { cookies } from "next/headers";
 
 import { serverEnv } from "@/lib/env";
 
+import { sessionCookieOptions } from "./cookies";
+
 /**
  * Supabase client acting as the signed-in user (anon key + the user's session cookie).
  * Every query it makes is subject to Row Level Security.
@@ -21,7 +23,7 @@ export async function createSupabaseServerClient() {
       setAll(cookiesToSet) {
         try {
           for (const { name, value, options } of cookiesToSet) {
-            cookieStore.set(name, value, options);
+            cookieStore.set(name, value, sessionCookieOptions(options, env.SITE_URL));
           }
         } catch {
           // Called from a Server Component: the proxy refreshes the session instead.
