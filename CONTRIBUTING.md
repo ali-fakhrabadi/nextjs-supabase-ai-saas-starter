@@ -21,7 +21,7 @@ docker compose --profile e2e run --rm e2e npx playwright test
 ## Database changes
 
 Add a new file to `supabase/migrations/` (never edit an applied one). Every new table needs RLS
-enabled, explicit grants and policies, and a test in `tests/integration/rls.test.ts` that tries
+enabled, explicit grants (new tables and functions start with none) and policies, and a test in `tests/integration/rls.test.ts` that tries
 to read and write it from another organization.
 
 ## Dependencies

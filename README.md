@@ -62,11 +62,12 @@ flowchart LR
         A --> P[(Postgres 17<br/>RLS on every table)]
         R --> P
         SM[stripe-mock<br/>CI and lab only]
-        FL[fake LLM<br/>CI only]
+        FL[fake LLM and mailbox<br/>CI only]
     end
 
     W -->|user JWT: RLS applies| G
-    W -->|service role: webhook only| G
+    W -->|service role: billing sync, AI completion| G
+    A -->|confirmation and reset e-mails| M[SMTP server]
     W -->|test mode| S[Stripe API]
     S -->|signed webhooks| W
     W -->|OpenAI-compatible| L[LLM endpoint<br/>OpenAI, Ollama, vLLM]
@@ -76,41 +77,56 @@ flowchart LR
   variables; nothing is shipped to the client bundle.
 - Pages and server actions query Supabase **as the signed-in user** (anon key plus the user's
   session cookie), so Postgres enforces RLS on every request. The service-role key is used in
-  two places only: the Stripe webhook and creating the Stripe customer of an organization.
-- Postgres, GoTrue and PostgREST sit on an internal Docker network. Only the app is published,
-  on `127.0.0.1` by default.
+  three places only: the Stripe webhook, creating the Stripe customer of an organization, and
+  completing an AI request.
+- Postgres and PostgREST sit on an internal Docker network. GoTrue also has a way out, to reach
+  the SMTP server. Only the app is published, on `127.0.0.1` by default.
 
 ### Data model
 
 | Table | Who can read | Who can write |
 |---|---|---|
 | `organizations` | members | `create_organization()`; owners and admins rename; owners delete |
-| `memberships` | co-members | `create_organization()`, `accept_invitation()`; owners change roles (never to owner); admins remove members; anyone leaves |
-| `invitations` | owners and admins | `create_invitation()` stores a SHA-256 hash of the token; owners and admins revoke |
+| `memberships` | co-members | `create_organization()`, `accept_invitation()`; owners change roles (never to owner) and remove anyone; admins remove members; anyone but the owner leaves |
+| `invitations` | owners and admins | `create_invitation()` stores a SHA-256 hash of the token (only owners invite admins); owners and admins revoke |
 | `notes` | members | members insert as themselves; authors, owners and admins edit `title` and `body` only |
 | `billing_customers`, `subscriptions` | members | service role only (webhook) |
-| `ai_usage` | the user, or owners and admins | `reserve_ai_request()` and `complete_ai_request()` only |
+| `ai_usage` | the user, or owners and admins | `reserve_ai_request()` by the user, `complete_ai_request()` by the service role |
 | `stripe_events` | nobody | service role only |
 | `plans` | everyone, including anonymous | nobody |
 
-Schema, grants and policies: [`supabase/migrations/20261217090000_tenancy.sql`](supabase/migrations/20261217090000_tenancy.sql).
+Schema, grants and policies: [`20261217090000_tenancy.sql`](supabase/migrations/20261217090000_tenancy.sql),
+changed by [`20261224100000_review_fixes.sql`](supabase/migrations/20261224100000_review_fixes.sql).
+
+Deleting a user keeps the notes they wrote (without an author). An organization's owner cannot be
+deleted before the organization is.
 
 ### Request flows
 
 **Upgrade:** Billing page → server action checks that the caller is an owner or admin → creates
-the Stripe customer once (idempotency key per organization) → Checkout Session with the
-configured price → Stripe redirects back. The plan changes only when the webhook arrives.
+the Stripe customer once (idempotency key per organization) and stores it; if that fails, nobody
+can pay → expires older open Checkout Sessions and asks Stripe for a live subscription, so an
+organization does not buy twice → Checkout Session with the configured price → Stripe redirects
+back. The plan changes only when the webhook arrives.
 
 **Webhook:** raw body → `Stripe-Signature` check (HMAC-SHA256, 5 minute tolerance) →
 organization found through the stored customer id, never through metadata or client input →
 price mapped to a plan (unknown prices are ignored) → `apply_subscription_event()` records the
 event id and upserts the subscription in one transaction. Redeliveries return `duplicate`;
-events older than the stored state return `stale`.
+events older than the stored state return `stale`. Stripe's timestamps have a resolution of one
+second: for two events of the same second the app reads the subscription from Stripe and stores
+that state. Events for an unknown customer or price are logged and stay open, so they can be
+resent from the Stripe dashboard once the cause is fixed.
 
 **AI summary:** `reserve_ai_request()` checks membership, plan, the monthly per-user limit and a
 per-minute limit under an advisory lock and returns HTTP 402 or 429 through PostgREST → the
 model is called with the note fenced as untrusted data → the answer is parsed and validated
-with zod → `complete_ai_request()` stores it, or releases the credit if anything failed.
+with zod → the server calls `complete_ai_request()`, which stores it, or releases the credit if
+anything failed. A reservation that was never completed (a crash) stops counting after 30 minutes.
+
+**E-mail links:** confirmation and password reset e-mails link to `/auth/confirm` in the app. The
+one-time token is redeemed by a button on that page, because mail scanners open links. A new
+password can be set for 15 minutes after that, and signs out every other session.
 
 ## Quick start
 
@@ -126,6 +142,11 @@ docker compose --profile mock up -d --build  # Postgres, GoTrue, PostgREST, gate
 
 Open http://localhost:3000, sign up and create an organization. With the mocks, "Upgrade to Pro"
 redirects to a placeholder Stripe URL; use real test keys (below) for a working Checkout page.
+E-mails go to a fake mailbox: `docker compose exec fake-smtp wget -qO- localhost:8025/messages`.
+
+To update an existing installation, run `docker compose up -d --build`: the `migrate` service
+applies new migrations. Apply the database and app update together, because older app versions
+cannot complete AI requests on the new schema.
 
 ### Real Stripe test mode
 
@@ -134,7 +155,9 @@ redirects to a placeholder Stripe URL; use real test keys (below) for a working 
    `STRIPE_API_BASE` empty.
 3. Forward webhooks and copy the printed `whsec_...` into `STRIPE_WEBHOOK_SECRET`:
    `stripe listen --forward-to localhost:3000/api/stripe/webhook`
-4. Enable the customer portal in the dashboard, then `docker compose up -d web`.
+4. Enable the customer portal in the dashboard, then `docker compose up -d web`. Also switch on
+   "Limit customers to one subscription" in the Checkout settings: it covers the last gap, two
+   people starting a checkout for the same organization at the same moment.
 5. Pay with the test card `4242 4242 4242 4242`.
 
 ### A real model
@@ -153,9 +176,13 @@ as `num_ctx` belong in a Modelfile. The lab used `FROM llama3.1`, `PARAMETER num
 
 ### Supabase Cloud instead of self-hosting
 
-Apply the migration (`supabase db push`, or paste it into the SQL editor), then set
+Apply the migrations in order (`supabase db push`, or paste them into the SQL editor), then set
 `SUPABASE_URL=https://<project-ref>.supabase.co` and the project's anon and service-role keys,
-and run only the `web` service. The migration uses the same bookkeeping table as the Supabase CLI.
+and run only the `web` service. The migrations use the same bookkeeping table as the Supabase CLI.
+Set the project's Site URL to `SITE_URL`, `AUTH_AUTOCONFIRM=false`, and point the e-mail templates to the app:
+
+- Confirm signup: `{{ .SiteURL }}/auth/confirm?type=signup&token_hash={{ .TokenHash }}`
+- Reset password: `{{ .SiteURL }}/auth/confirm?type=recovery&token_hash={{ .TokenHash }}`
 
 ## Configuration
 
@@ -164,10 +191,10 @@ configuration at startup and reports the names of invalid variables, never their
 
 | Variable | Purpose |
 |---|---|
-| `SITE_URL` | Public URL; used for Stripe redirect URLs instead of the request's Host header |
+| `SITE_URL` | Public URL; used for Stripe redirects and e-mail links instead of the request's Host header. With https the session cookie is `Secure` |
 | `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY` | Supabase API (server-side only) |
 | `POSTGRES_PASSWORD`, `JWT_SECRET` | Self-hosted stack secrets, generated by `gen-env.mjs` |
-| `AUTH_AUTOCONFIRM`, `SMTP_*` | Turn autoconfirm off and configure SMTP in production |
+| `AUTH_AUTOCONFIRM`, `SMTP_*` | Turn autoconfirm off and configure SMTP in production; the app refuses autoconfirm on an https site |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_PRO`, `STRIPE_API_BASE` | Stripe; `STRIPE_API_BASE` only for stripe-mock (a live key with it is refused) |
 | `AI_BASE_URL`, `AI_API_KEY`, `AI_MODEL`, `AI_TIMEOUT_MS`, `AI_JSON_MODE`, `AI_EXTRA_BODY` | LLM endpoint |
 
@@ -185,23 +212,26 @@ Plan limits live in the `plans` table (Pro: 100 AI requests per user per month, 
   caller itself and is granted only to the role that needs it. Self-upgrading through
   `apply_subscription_event()` is refused for users (tested).
 - **Webhook:** the signature is verified over the raw body before any parsing; bodies over
-  512 KiB are refused; events are idempotent by id and ordered by Stripe's `created`; the
-  organization comes only from the customer id the app stored.
+  512 KiB are refused; events are idempotent by id and ordered by Stripe's `created`, or by
+  Stripe's current state when two events share a second; the organization comes only from the
+  customer id the app stored.
 - **Secrets:** server-side environment variables only, validated at startup, never logged.
   `gen-env.mjs` creates random secrets and signs the Supabase keys with a random JWT secret,
   so no deployment runs with the well-known demo keys. `.env` is git-ignored, gitleaks scans
   the full history in CI, and Postgres and the Supabase API are not published.
-- **AI:** credits are reserved in Postgres before the model call and released on failure; the
+- **AI:** credits are reserved in Postgres before the model call and released on failure; members
+  cannot complete a request themselves, so a summary always comes from the server; the
   note is length-capped and fenced as untrusted data; the model's answer must match a zod
   schema before it is stored; provider errors never include the API key.
-- **App:** sign-in errors do not reveal whether an account exists; post-login redirects accept
+- **App:** sign-in, password reset and (with e-mail confirmation on) sign-up do not reveal
+  whether an account exists; the session cookie is `HttpOnly`; post-login redirects accept
   only same-site paths; non-members get a 404 for organization URLs; security headers
   (`X-Frame-Options`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`); the container runs as
   a non-root user with a read-only root filesystem and no Linux capabilities.
 
 Known gaps, by design of a starter: no Content-Security-Policy yet, invitation links are shown
-instead of e-mailed, login rate limiting relies on GoTrue's defaults, and stale AI reservations
-(a crash between reserve and complete) count toward the limit. See [docs/security.md](docs/security.md).
+instead of e-mailed, and login rate limiting relies on GoTrue's defaults. See
+[docs/security.md](docs/security.md).
 
 ## Development
 
@@ -226,7 +256,7 @@ because current Chromium upgrades plain-HTTP navigations to other host names to 
 | `src/app` | Pages, server actions (`orgs/actions.ts`), API routes |
 | `src/lib` | Supabase clients, Stripe (webhook, store), AI client and prompt, env validation |
 | `supabase/migrations` | Schema, grants, RLS and functions |
-| `docker/` | Gateway config, DB role passwords, fake LLM |
+| `docker/` | Gateway config, DB role passwords, fake LLM, fake mailbox |
 | `tests/unit`, `tests/integration`, `e2e/` | Vitest and Playwright |
 | `scripts/` | `gen-env.mjs`, `migrate.sh`, `bench-webhook.mjs` |
 | `demo/` | The Playwright script that recorded the GIF |

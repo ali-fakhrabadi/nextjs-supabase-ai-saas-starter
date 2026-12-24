@@ -10,18 +10,19 @@ export const metadata = { title: "Notes" };
 export default async function NotesPage({ params }: { params: Promise<{ orgId: string }> }) {
   const { orgId } = await params;
   const { supabase } = await requireMembership(orgId);
-  const { data: notes } = await supabase
+  const { data: notes, error } = await supabase
     .from("notes")
     .select("id, title, created_at, summarized_at")
     .eq("org_id", orgId)
     .order("created_at", { ascending: false })
     .limit(50);
+  if (error) throw new Error(`notes lookup failed: ${error.message}`);
 
   return (
     <div className="grid gap-6 md:grid-cols-[1fr_1.2fr]">
       <Card>
         <h2 className="mb-3 text-lg font-semibold">Notes</h2>
-        {notes && notes.length > 0 ? (
+        {notes.length > 0 ? (
           <ul className="divide-y divide-slate-200" data-testid="note-list">
             {notes.map((n) => (
               <li key={n.id} className="py-2">
