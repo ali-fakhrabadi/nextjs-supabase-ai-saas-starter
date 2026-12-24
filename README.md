@@ -112,12 +112,16 @@ back. The plan changes only when the webhook arrives.
 
 **Webhook:** raw body → `Stripe-Signature` check (HMAC-SHA256, 5 minute tolerance) →
 organization found through the stored customer id, never through metadata or client input →
-price mapped to a plan (unknown prices are ignored) → `apply_subscription_event()` records the
-event id and upserts the subscription in one transaction. Redeliveries return `duplicate`;
+price mapped to a plan (any price but the configured one unlocks nothing) →
+`apply_subscription_event()` records the event id and upserts the subscription in one transaction. Redeliveries return `duplicate`;
 events older than the stored state return `stale`. Stripe's timestamps have a resolution of one
 second: for two events of the same second the app reads the subscription from Stripe and stores
 that state. Events for an unknown customer or price are logged and stay open, so they can be
 resent from the Stripe dashboard once the cause is fixed.
+
+**Changing prices:** an organization that switches its subscription to another price loses Pro at
+once. When you put a new price in `STRIPE_PRICE_PRO`, organizations that still pay the old one
+keep Pro until they change or cancel their subscription.
 
 **AI summary:** `reserve_ai_request()` checks membership, plan, the monthly per-user limit and a
 per-minute limit under an advisory lock and returns HTTP 402 or 429 through PostgREST → the

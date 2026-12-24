@@ -6,6 +6,7 @@ import Stripe from "stripe";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { POST } from "@/app/api/stripe/webhook/route";
+import { serverEnv } from "@/lib/env";
 import { stripeClient } from "@/lib/stripe/client";
 
 import { adminClient, createOrg, createUser, sql, type TestUser } from "../helpers/supabase";
@@ -59,8 +60,8 @@ async function deliver(event: object, opts: { secret?: string; timestamp?: numbe
   return { status: res.status, json: (await res.json()) as { outcome?: string; error?: string } };
 }
 
-async function plan() {
-  const { rows } = await sql<{ plan: string }>("select private.org_plan($1) as plan", [orgId]);
+async function plan(org = orgId) {
+  const { rows } = await sql<{ plan: string }>("select private.org_plan($1) as plan", [org]);
   return rows[0]!.plan;
 }
 
@@ -175,6 +176,85 @@ describe("subscription sync", () => {
     retrieve.mockRestore();
     const { rows } = await sql<{ status: string }>("select status from public.subscriptions where id = $1", [id]);
     expect(rows[0]!.status).toBe("canceled");
+  });
+
+  describe("a subscription at another price", () => {
+    async function proOrg(name: string) {
+      const org = await createOrg(owner, name);
+      const customer = `cus_wh_${randomUUID().slice(0, 8)}`;
+      await adminClient().from("billing_customers").insert({ org_id: org, stripe_customer_id: customer });
+      const subscription = `sub_price_${randomUUID().slice(0, 8)}`;
+      expect((await deliver(subscriptionEvent({ customer, subscription, created: t0 }))).json.outcome).toBe("applied");
+      expect(await plan(org)).toBe("pro");
+      const update = (opts: Parameters<typeof subscriptionEvent>[0]) =>
+        subscriptionEvent({ type: "customer.subscription.updated", customer, subscription, ...opts });
+      return { org, customer, update };
+    }
+
+    /** Runs the app with another STRIPE_PRICE_PRO. serverEnv() caches one object, so change that. */
+    async function sellingAt(price: string, run: () => Promise<void>) {
+      const env = serverEnv();
+      const before = env.STRIPE_PRICE_PRO;
+      env.STRIPE_PRICE_PRO = price;
+      try {
+        await run();
+      } finally {
+        env.STRIPE_PRICE_PRO = before;
+      }
+    }
+
+    it("switching away from Pro ends Pro, and switching back restores it", async () => {
+      const { org, update } = await proOrg("Switching Org");
+      expect((await deliver(update({ price: "price_cheap", created: t0 + 1 }))).json.outcome).toBe("unknown_price");
+      expect(await plan(org)).toBe("free");
+      expect((await deliver(update({ price: "price_cheap", status: "past_due", created: t0 + 2 }))).json.outcome).toBe("unknown_price");
+      const { rows } = await sql<{ status: string; price_id: string }>("select status, price_id from public.subscriptions where org_id = $1", [org]);
+      expect(rows).toEqual([{ status: "past_due", price_id: "price_cheap" }]);
+      expect((await deliver(update({ created: t0 + 3 }))).json.outcome).toBe("applied");
+      expect(await plan(org)).toBe("pro");
+    });
+
+    it("an older Pro event arriving after the switch does not bring Pro back", async () => {
+      const { org, update } = await proOrg("Late Event Org");
+      await deliver(update({ price: "price_cheap", created: t0 + 10 }));
+      expect((await deliver(update({ created: t0 + 5 }))).json.outcome).toBe("stale");
+      expect(await plan(org)).toBe("free");
+    });
+
+    it("the skipped event applies when it is resent after the price was configured", async () => {
+      const { org, update } = await proOrg("New Price Org");
+      const event = update({ price: "price_new", created: t0 + 1 });
+      expect((await deliver(event)).json.outcome).toBe("unknown_price");
+
+      const retrieve = vi.spyOn(stripeClient().subscriptions, "retrieve");
+      retrieve.mockResolvedValue(event.data.object as unknown as Awaited<ReturnType<typeof retrieve>>);
+      // Still not configured: the event stays open.
+      expect((await deliver(event)).json.outcome).toBe("unknown_price");
+      expect(await plan(org)).toBe("free");
+      await sellingAt("price_new", async () => {
+        expect((await deliver(event)).json.outcome).toBe("applied");
+        expect((await deliver(event)).json.outcome).toBe("duplicate");
+      });
+      retrieve.mockRestore();
+      expect(await plan(org)).toBe("pro");
+    });
+
+    it("a customer keeps Pro at the old price when the app starts selling a new one", async () => {
+      const { org, update } = await proOrg("Old Price Org");
+      await sellingAt("price_new", async () => {
+        expect((await deliver(update({ price: proPrice(), created: t0 + 1 }))).json.outcome).toBe("applied");
+        expect(await plan(org)).toBe("pro");
+        expect((await deliver(update({ type: "customer.subscription.deleted", price: proPrice(), status: "canceled", created: t0 + 2 }))).json.outcome).toBe("applied");
+        expect(await plan(org)).toBe("free");
+      });
+    });
+
+    it("a second subscription without a plan does not hide Pro", async () => {
+      const { org, customer } = await proOrg("Two Subscriptions Org");
+      const other = subscriptionEvent({ customer, subscription: `sub_extra_${randomUUID().slice(0, 8)}`, price: "price_support", created: t0 + 5 });
+      expect((await deliver(other)).json.outcome).toBe("unknown_price");
+      expect(await plan(org)).toBe("pro");
+    });
   });
 
   it("records other event types once and changes nothing", async () => {

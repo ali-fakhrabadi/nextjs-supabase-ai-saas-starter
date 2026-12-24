@@ -32,7 +32,7 @@ export function supabaseWebhookStore(admin: SupabaseClient): WebhookStore {
         p_authoritative: options?.authoritative ?? false,
       });
       if (error) throw new Error(`apply_subscription_event failed: ${error.message}`);
-      return data as "applied" | "duplicate" | "stale" | "same_time";
+      return data as "applied" | "duplicate" | "stale" | "same_time" | "unknown_price";
     },
 
     async recordEvent(event, outcome) {
