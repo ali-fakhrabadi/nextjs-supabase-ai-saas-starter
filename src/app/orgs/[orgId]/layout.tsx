@@ -1,12 +1,12 @@
 import Link from "next/link";
 
 import { signOut } from "@/app/(auth)/actions";
-import { requireMembership } from "@/lib/auth";
+import { orgBillingStatus, requireMembership } from "@/lib/auth";
 
 export default async function OrgLayout({ children, params }: { children: React.ReactNode; params: Promise<{ orgId: string }> }) {
   const { orgId } = await params;
-  const { supabase, user, role, orgName } = await requireMembership(orgId);
-  const { data: status } = await supabase.rpc("org_billing_status", { p_org: orgId }).single<{ plan_name: string }>();
+  const { user, role, orgName } = await requireMembership(orgId);
+  const status = await orgBillingStatus(orgId);
   const tabs = [
     { href: `/orgs/${orgId}`, label: "Notes" },
     { href: `/orgs/${orgId}/members`, label: "Members" },
@@ -18,7 +18,7 @@ export default async function OrgLayout({ children, params }: { children: React.
         <div>
           <h1 className="text-2xl font-semibold text-slate-950">{orgName}</h1>
           <p className="text-sm text-slate-600">
-            {user.email} · {role} · <span data-testid="plan-badge">{status?.plan_name ?? "Free"}</span> plan
+            {user.email} · {role} · <span data-testid="plan-badge">{status.plan_name}</span> plan
           </p>
         </div>
         <form action={signOut}>

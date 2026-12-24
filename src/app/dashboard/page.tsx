@@ -8,12 +8,13 @@ export const metadata = { title: "Dashboard" };
 
 export default async function Dashboard() {
   const { supabase, user } = await requireUser();
-  const { data: rows } = await supabase
+  const { data: rows, error } = await supabase
     .from("memberships")
     .select("org_id, role, organizations(name)")
     .eq("user_id", user.id)
     .order("created_at");
-  const orgs = (rows ?? []).map((r) => ({ id: r.org_id, role: r.role, name: (r.organizations as unknown as { name: string } | null)?.name ?? "" }));
+  if (error) throw new Error(`memberships lookup failed: ${error.message}`);
+  const orgs = rows.map((r) => ({ id: r.org_id, role: r.role, name: (r.organizations as unknown as { name: string } | null)?.name ?? "" }));
   if (orgs.length === 0) redirect("/orgs/new");
   if (orgs.length === 1) redirect(`/orgs/${orgs[0]!.id}`);
   return (

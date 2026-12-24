@@ -1,6 +1,7 @@
 import { openBillingPortal, startCheckout } from "@/app/orgs/actions";
 import { Alert, Button, Card } from "@/components/ui";
-import { requireMembership } from "@/lib/auth";
+import { orgBillingStatus, requireMembership } from "@/lib/auth";
+import { LIVE_SUBSCRIPTION_STATUSES } from "@/lib/stripe/checkout";
 
 export const metadata = { title: "Billing" };
 
@@ -9,14 +10,14 @@ export default async function BillingPage({
   searchParams,
 }: {
   params: Promise<{ orgId: string }>;
-  searchParams: Promise<{ checkout?: string }>;
+  searchParams: Promise<{ checkout?: string; portal?: string }>;
 }) {
   const { orgId } = await params;
-  const { checkout } = await searchParams;
+  const { checkout, portal } = await searchParams;
   const { supabase, role } = await requireMembership(orgId);
   const canManage = role === "owner" || role === "admin";
-  const [{ data: status }, { data: sub }, { data: customer }] = await Promise.all([
-    supabase.rpc("org_billing_status", { p_org: orgId }).single<{ plan_id: string; plan_name: string; ai_monthly_limit: number }>(),
+  const [status, { data: sub, error: subError }, { data: customer, error: customerError }] = await Promise.all([
+    orgBillingStatus(orgId),
     supabase
       .from("subscriptions")
       .select("status, current_period_end, cancel_at_period_end")
@@ -26,7 +27,10 @@ export default async function BillingPage({
       .maybeSingle(),
     supabase.from("billing_customers").select("org_id").eq("org_id", orgId).maybeSingle(),
   ]);
-  const isPro = status?.plan_id === "pro";
+  const lookupError = subError ?? customerError;
+  if (lookupError) throw new Error(`billing lookup failed: ${lookupError.message}`);
+  // A subscription with a failed payment is fixed in the portal, not by buying a second one.
+  const canUpgrade = status.plan_id !== "pro" && !(LIVE_SUBSCRIPTION_STATUSES as readonly string[]).includes(sub?.status ?? "");
 
   return (
     <Card className="max-w-xl space-y-4">
@@ -35,13 +39,18 @@ export default async function BillingPage({
         <Alert kind="success">Thanks! Your plan updates as soon as Stripe confirms the payment.</Alert>
       ) : null}
       {checkout === "cancelled" ? <Alert kind="info">Checkout was cancelled. Nothing was charged.</Alert> : null}
+      {checkout === "failed" ? <Alert>Checkout could not be started. Nothing was charged. Try again in a moment.</Alert> : null}
+      {checkout === "existing" ? (
+        <Alert kind="info">This organization already has a subscription. Use &quot;Manage billing&quot; to change it or to fix a failed payment.</Alert>
+      ) : null}
+      {portal === "failed" ? <Alert>The billing portal could not be opened. Try again in a moment.</Alert> : null}
       <dl className="grid grid-cols-[10rem_1fr] gap-y-2 text-sm">
         <dt className="text-slate-600">Plan</dt>
         <dd className="font-medium" data-testid="billing-plan">
-          {status?.plan_name ?? "Free"}
+          {status.plan_name}
         </dd>
         <dt className="text-slate-600">AI requests</dt>
-        <dd>{status?.ai_monthly_limit ? `${status.ai_monthly_limit} per user each month` : "Not included"}</dd>
+        <dd>{status.ai_monthly_limit ? `${status.ai_monthly_limit} per user each month` : "Not included"}</dd>
         {sub ? (
           <>
             <dt className="text-slate-600">Subscription</dt>
@@ -60,7 +69,7 @@ export default async function BillingPage({
       </dl>
       {canManage ? (
         <div className="flex gap-3">
-          {!isPro ? (
+          {canUpgrade ? (
             <form action={startCheckout.bind(null, orgId)}>
               <Button type="submit">Upgrade to Pro</Button>
             </form>

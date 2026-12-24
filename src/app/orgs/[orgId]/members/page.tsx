@@ -1,6 +1,6 @@
 import { inviteMember, removeMember, revokeInvitation } from "@/app/orgs/actions";
 import { ActionForm } from "@/components/action-form";
-import { Button, Card, Field } from "@/components/ui";
+import { Card, Field } from "@/components/ui";
 import { requireMembership } from "@/lib/auth";
 
 export const metadata = { title: "Members" };
@@ -9,10 +9,13 @@ export default async function MembersPage({ params }: { params: Promise<{ orgId:
   const { orgId } = await params;
   const { supabase, user, role } = await requireMembership(orgId);
   const canManage = role === "owner" || role === "admin";
-  const { data: members } = await supabase.rpc("list_org_members", { p_org: orgId });
-  const { data: invitations } = canManage
+  const isOwner = role === "owner";
+  const { data: members, error: membersError } = await supabase.rpc("list_org_members", { p_org: orgId });
+  if (membersError) throw new Error(`list_org_members failed: ${membersError.message}`);
+  const { data: invitations, error: invitationsError } = canManage
     ? await supabase.from("invitations").select("id, email, role, expires_at").eq("org_id", orgId).is("accepted_at", null).order("created_at")
-    : { data: [] };
+    : { data: [], error: null };
+  if (invitationsError) throw new Error(`invitations lookup failed: ${invitationsError.message}`);
 
   return (
     <div className="grid gap-6 md:grid-cols-2">
@@ -24,12 +27,15 @@ export default async function MembersPage({ params }: { params: Promise<{ orgId:
               <span>
                 {m.email} <span className="text-slate-600">· {m.role}</span>
               </span>
-              {canManage && m.role !== "owner" && m.user_id !== user.id ? (
-                <form action={removeMember.bind(null, orgId, m.user_id)}>
-                  <Button type="submit" variant="danger" className="px-2 py-1 text-xs">
-                    Remove
-                  </Button>
-                </form>
+              {canManage && (m.role === "member" || (isOwner && m.role === "admin")) && m.user_id !== user.id ? (
+                <ActionForm
+                  action={removeMember.bind(null, orgId, m.user_id)}
+                  submitLabel="Remove"
+                  pendingLabel="Removing..."
+                  submitVariant="danger"
+                  submitClassName="px-2 py-1 text-xs"
+                  className="space-y-2 text-right"
+                />
               ) : null}
             </li>
           ))}
@@ -44,7 +50,7 @@ export default async function MembersPage({ params }: { params: Promise<{ orgId:
               Role
               <select id="invite-role" name="role" className="mt-1 block w-full rounded-lg border border-slate-300 px-3 py-2">
                 <option value="member">Member</option>
-                <option value="admin">Admin</option>
+                {isOwner ? <option value="admin">Admin</option> : null}
               </select>
             </label>
           </ActionForm>
@@ -57,11 +63,14 @@ export default async function MembersPage({ params }: { params: Promise<{ orgId:
                     <span>
                       {i.email} <span className="text-slate-600">· {i.role}</span>
                     </span>
-                    <form action={revokeInvitation.bind(null, orgId, i.id)}>
-                      <Button type="submit" variant="secondary" className="px-2 py-1 text-xs">
-                        Revoke
-                      </Button>
-                    </form>
+                    <ActionForm
+                      action={revokeInvitation.bind(null, orgId, i.id)}
+                      submitLabel="Revoke"
+                      pendingLabel="Revoking..."
+                      submitVariant="secondary"
+                      submitClassName="px-2 py-1 text-xs"
+                      className="space-y-2 text-right"
+                    />
                   </li>
                 ))}
               </ul>
