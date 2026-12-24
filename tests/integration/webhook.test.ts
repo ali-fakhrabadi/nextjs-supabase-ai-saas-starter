@@ -3,9 +3,10 @@
 import { randomUUID } from "node:crypto";
 
 import Stripe from "stripe";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { POST } from "@/app/api/stripe/webhook/route";
+import { stripeClient } from "@/lib/stripe/client";
 
 import { adminClient, createOrg, createUser, sql, type TestUser } from "../helpers/supabase";
 
@@ -140,6 +141,40 @@ describe("subscription sync", () => {
     const unknownPrice = await deliver(subscriptionEvent({ price: "price_cheap", subscription: `sub_cheap_${randomUUID().slice(0, 8)}`, created: t0 + 50 }));
     expect(unknownPrice.json.outcome).toBe("unknown_price");
     expect(await plan()).toBe("free");
+  });
+
+  it("an event skipped for an unknown customer or price applies when it is resent after the fix", async () => {
+    const org = await createOrg(owner, "Late Customer Org");
+    const customer = `cus_wh_${randomUUID().slice(0, 8)}`;
+    const event = subscriptionEvent({ customer, subscription: `sub_late_${randomUUID().slice(0, 8)}`, created: t0 });
+    expect((await deliver(event)).json.outcome).toBe("unknown_customer");
+    expect((await deliver(event)).json.outcome).toBe("unknown_customer");
+    await adminClient().from("billing_customers").insert({ org_id: org, stripe_customer_id: customer });
+
+    expect((await deliver(event)).json.outcome).toBe("applied");
+    expect((await deliver(event)).json.outcome).toBe("duplicate");
+    const { rows } = await sql<{ plan: string }>("select private.org_plan($1) as plan", [org]);
+    expect(rows[0]!.plan).toBe("pro");
+  });
+
+  it("two events of the same second end in the state Stripe reports, whatever the order", async () => {
+    const id = `sub_tie_${randomUUID().slice(0, 8)}`;
+    const active = subscriptionEvent({ type: "customer.subscription.updated", subscription: id, status: "active", created: t0 + 60 });
+    const canceled = subscriptionEvent({ type: "customer.subscription.deleted", subscription: id, status: "canceled", created: t0 + 60 });
+    const retrieve = vi.spyOn(stripeClient().subscriptions, "retrieve");
+
+    // The cancellation arrives first. While Stripe cannot be asked, nothing is recorded.
+    expect((await deliver(canceled)).json.outcome).toBe("applied");
+    retrieve.mockRejectedValueOnce(new Error("stripe down"));
+    expect((await deliver(active)).status).toBe(500);
+
+    retrieve.mockResolvedValueOnce(canceled.data.object as unknown as Awaited<ReturnType<typeof retrieve>>);
+    expect((await deliver(active)).json.outcome).toBe("applied");
+    expect((await deliver(active)).json.outcome).toBe("duplicate");
+    expect(retrieve).toHaveBeenCalledTimes(2);
+    retrieve.mockRestore();
+    const { rows } = await sql<{ status: string }>("select status from public.subscriptions where id = $1", [id]);
+    expect(rows[0]!.status).toBe("canceled");
   });
 
   it("records other event types once and changes nothing", async () => {

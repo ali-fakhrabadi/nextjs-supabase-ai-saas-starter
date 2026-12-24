@@ -68,11 +68,17 @@ export async function makePro(orgId: string, customerId = `cus_test_${randomUUID
   return customerId;
 }
 
-/** Direct SQL as the `postgres` role, for setup that no API allows (for example back-dating rows). */
-export async function sql<T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values: unknown[] = []) {
+/**
+ * Direct SQL as the `postgres` role, for setup that no API allows (for example back-dating rows).
+ * With `setup`, both run in one transaction that is rolled back.
+ */
+export async function sql<T extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values: unknown[] = [], setup?: string) {
   const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
   await client.connect();
   try {
+    if (setup === undefined) return await client.query<T>(text, values);
+    // Closing the connection below rolls the transaction back.
+    await client.query(`begin; ${setup}`);
     return await client.query<T>(text, values);
   } finally {
     await client.end();

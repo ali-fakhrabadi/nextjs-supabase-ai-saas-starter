@@ -34,7 +34,13 @@ export async function POST(request: Request) {
   }
 
   try {
-    const outcome = await handleStripeEvent(event, supabaseWebhookStore(createSupabaseAdminClient()), env.STRIPE_PRICE_PRO);
+    const outcome = await handleStripeEvent(event, supabaseWebhookStore(createSupabaseAdminClient()), env.STRIPE_PRICE_PRO, (id) =>
+      stripeClient().subscriptions.retrieve(id),
+    );
+    if (outcome === "unknown_customer" || outcome === "unknown_price") {
+      // Someone may have paid without getting the plan: fix the cause, then resend the event.
+      console.warn("stripe event not applied", { id: event.id, type: event.type, outcome });
+    }
     return NextResponse.json({ received: true, outcome });
   } catch (err) {
     // A 500 makes Stripe retry with backoff; the event is not marked as processed.

@@ -17,7 +17,7 @@ export function supabaseWebhookStore(admin: SupabaseClient): WebhookStore {
       return data?.org_id ?? null;
     },
 
-    async applySubscription(event: Stripe.Event, row: SubscriptionRow, orgId: string) {
+    async applySubscription(event: Stripe.Event, row: SubscriptionRow, orgId: string, options) {
       const { data, error } = await admin.rpc("apply_subscription_event", {
         p_event_id: event.id,
         p_event_type: event.type,
@@ -29,9 +29,10 @@ export function supabaseWebhookStore(admin: SupabaseClient): WebhookStore {
         p_price_id: row.priceId,
         p_current_period_end: row.currentPeriodEnd,
         p_cancel_at_period_end: row.cancelAtPeriodEnd,
+        p_authoritative: options?.authoritative ?? false,
       });
       if (error) throw new Error(`apply_subscription_event failed: ${error.message}`);
-      return data as "applied" | "duplicate" | "stale";
+      return data as "applied" | "duplicate" | "stale" | "same_time";
     },
 
     async recordEvent(event, outcome) {
