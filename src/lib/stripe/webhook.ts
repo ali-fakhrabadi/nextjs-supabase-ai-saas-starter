@@ -16,13 +16,14 @@ export interface WebhookStore {
   /**
    * "same_time" means the stored state comes from an event of the same second, so the order is
    * unknown and nothing was written. With `authoritative` the row is known to be current.
+   * "unknown_price" means the row has no plan: the state is stored, but it unlocks nothing.
    */
   applySubscription(
     event: Stripe.Event,
     row: SubscriptionRow,
     orgId: string,
     options?: { authoritative: boolean },
-  ): Promise<"applied" | "duplicate" | "stale" | "same_time">;
+  ): Promise<"applied" | "duplicate" | "stale" | "same_time" | "unknown_price">;
   /** Records an event without a state change. False when it was already recorded for good. */
   recordEvent(event: Stripe.Event, outcome: WebhookOutcome): Promise<boolean>;
 }
@@ -50,8 +51,9 @@ export function verifyStripeEvent(
 /**
  * Applies one verified event. Subscription events are the single source of truth for the plan;
  * the organization is found through the customer the app created, never through client input.
- * Events for an unknown customer or price are recorded but stay open: once the cause is fixed,
- * resending them from the Stripe dashboard applies them.
+ * A subscription at an unknown price is stored without a plan, so leaving Pro for another price
+ * ends Pro. Events for an unknown customer or price stay open: once the cause is fixed, resending
+ * them from the Stripe dashboard applies them.
  */
 export async function handleStripeEvent(
   event: Stripe.Event,
@@ -70,10 +72,6 @@ export async function handleStripeEvent(
     const fresh = await store.recordEvent(event, "unknown_customer");
     return fresh ? "unknown_customer" : "duplicate";
   }
-  if (!row.plan) {
-    const fresh = await store.recordEvent(event, "unknown_price");
-    return fresh ? "unknown_price" : "duplicate";
-  }
   const outcome = await store.applySubscription(event, row, orgId);
   if (outcome !== "same_time") return outcome;
 
@@ -82,10 +80,6 @@ export async function handleStripeEvent(
   const current = subscriptionRow(await fetchSubscription(row.subscriptionId), proPriceId);
   if (current.subscriptionId !== row.subscriptionId || current.customerId !== row.customerId) {
     throw new Error("Stripe returned a different subscription");
-  }
-  if (!current.plan) {
-    const fresh = await store.recordEvent(event, "unknown_price");
-    return fresh ? "unknown_price" : "duplicate";
   }
   const settled = await store.applySubscription(event, current, orgId, { authoritative: true });
   if (settled === "same_time") throw new Error("subscription order could not be settled");

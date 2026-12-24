@@ -70,6 +70,11 @@ describe("subscriptionRow", () => {
     expect(row.cancelAtPeriodEnd).toBe(true);
   });
 
+  it("finds the Pro item behind an add-on", () => {
+    const items = { data: [{ price: { id: "price_addon" }, current_period_end: 1 }, { price: { id: PRO }, current_period_end: 1_900_000_000 }] };
+    expect(subscriptionRow(sub({ items }), PRO)).toMatchObject({ plan: "pro", priceId: PRO, currentPeriodEnd: new Date(1_900_000_000 * 1000).toISOString() });
+  });
+
   it("handles a subscription without items", () => {
     const row = subscriptionRow(sub({ items: { data: [] } }), PRO);
     expect(row.priceId).toBeNull();
@@ -119,10 +124,10 @@ describe("handleStripeEvent", () => {
     expect(s.recordEvent).toHaveBeenCalledWith(expect.anything(), "unknown_customer");
   });
 
-  it("never applies an unknown price", async () => {
-    const s = store();
-    await expect(handleStripeEvent(event("customer.subscription.created", sub({ items: { data: [{ price: { id: "price_x" } }] } })), s, PRO, noFetch)).resolves.toBe("unknown_price");
-    expect(s.applySubscription).not.toHaveBeenCalled();
+  it("stores a subscription at an unknown price without a plan", async () => {
+    const s = store({ applySubscription: vi.fn(async () => "unknown_price" as const) });
+    await expect(handleStripeEvent(event("customer.subscription.updated", sub({ items: { data: [{ price: { id: "price_x" } }] } })), s, PRO, noFetch)).resolves.toBe("unknown_price");
+    expect(s.applySubscription).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ plan: null, priceId: "price_x" }), "org-1");
   });
 
   it("records other event types and reports redeliveries", async () => {
@@ -131,7 +136,6 @@ describe("handleStripeEvent", () => {
     const seen = store({ recordEvent: vi.fn(async () => false) });
     await expect(handleStripeEvent(event("invoice.paid", {}), seen, PRO, noFetch)).resolves.toBe("duplicate");
     await expect(handleStripeEvent(event("customer.subscription.created", sub()), store({ orgIdForCustomer: vi.fn(async () => null), recordEvent: vi.fn(async () => false) }), PRO, noFetch)).resolves.toBe("duplicate");
-    await expect(handleStripeEvent(event("customer.subscription.created", sub({ items: { data: [] } })), seen, PRO, noFetch)).resolves.toBe("duplicate");
   });
 
   it("propagates store failures so Stripe retries", async () => {
@@ -158,9 +162,11 @@ describe("handleStripeEvent", () => {
       await expect(handleStripeEvent(updated, store({ applySubscription: stuck }), PRO, async () => sub())).rejects.toThrow("could not be settled");
     });
 
-    it("records an unknown price when the subscription moved to another price", async () => {
+    it("stores no plan when the subscription moved to another price", async () => {
+      const applySubscription = vi.fn<WebhookStore["applySubscription"]>(async (_event, _row, _org, options) => (options?.authoritative ? "unknown_price" : "same_time"));
       const other = async () => sub({ items: { data: [{ price: { id: "price_x" } }] } });
-      await expect(handleStripeEvent(updated, store({ applySubscription: tie() }), PRO, other)).resolves.toBe("unknown_price");
+      await expect(handleStripeEvent(updated, store({ applySubscription }), PRO, other)).resolves.toBe("unknown_price");
+      expect(applySubscription).toHaveBeenLastCalledWith(updated, expect.objectContaining({ plan: null }), "org-1", { authoritative: true });
     });
   });
 });
