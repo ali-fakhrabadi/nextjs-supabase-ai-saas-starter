@@ -16,7 +16,7 @@ reviewed and tested:
 - **A real AI feature:** note summaries with action items, through any OpenAI-compatible
   endpoint (OpenAI, Ollama, vLLM). Gated by plan, with per-user monthly and per-minute limits
   enforced in Postgres, so concurrent requests cannot overshoot.
-- **Quality:** 162 unit and integration tests, Playwright end-to-end, GitHub Actions, Trivy,
+- **Quality:** 168 unit and integration tests, Playwright end-to-end, GitHub Actions, Trivy,
   gitleaks, a non-root read-only Docker image, and Lighthouse 100 on the public pages.
 
 The demo app is "NoteFlow AI": team notes that summarize themselves.
@@ -36,9 +36,9 @@ running the Compose stack, with the model on a second CPU-only server.
 
 | What | Result | Source |
 |---|---|---|
-| Unit tests | 96 passed | `tests/unit`, CI job "Lint, types, unit tests, build" |
-| Integration tests (real Postgres, GoTrue, PostgREST, stripe-mock) | 66 passed, 40 of them RLS and grants | `tests/integration`, CI job "Integration ... and Playwright e2e" |
-| Line coverage of `src/lib` and `src/app/api` | 99.03 % (branches 93.15 %) | `vitest --coverage` in CI |
+| Unit tests | 97 passed | `tests/unit`, CI job "Lint, types, unit tests, build" |
+| Integration tests (real Postgres, GoTrue, PostgREST, stripe-mock) | 71 passed, 40 of them RLS and grants | `tests/integration`, CI job "Integration ... and Playwright e2e" |
+| Line coverage of `src/lib` and `src/app/api` | 99.00 % (branches 93.01 %) | `vitest --coverage` in CI |
 | Playwright e2e (sign-up, e-mail confirmation, password reset, Checkout, AI summary, roles, tenant isolation) | 8 passed in CI (fake LLM and mailbox); version 1.0.0 also passed 5 of 5 runs in the lab with Llama 3.1 | `e2e/` |
 | AI summary latency, Llama 3.1 8B Q4 on CPU (Ollama 0.12.9, 8 threads) | first request 24.2 s, next four 8.8 to 9.6 s; 156 prompt and 48 to 51 completion tokens | `ai_usage.latency_ms` of the 5 lab e2e runs |
 | Stripe webhook, 300 signed events in sequence (verify, look up, write) | p50 17.2 ms, p95 27.3 ms, p99 36.6 ms, 0 failures | [`docs/results/webhook-latency.json`](docs/results/webhook-latency.json), `scripts/bench-webhook.mjs` |

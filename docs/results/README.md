@@ -20,18 +20,18 @@ estimate.
 |---|---|
 | `tests/unit/ai.test.ts` | 29 |
 | `tests/unit/config.test.ts` | 18 |
-| `tests/unit/stripe.test.ts` | 17 |
+| `tests/unit/stripe.test.ts` | 18 |
 | `tests/unit/checkout.test.ts` | 16 |
 | `tests/unit/auth.test.ts` | 15 |
 | `tests/unit/health.test.ts` | 1 |
 | `tests/integration/rls.test.ts` | 40 |
-| `tests/integration/webhook.test.ts` | 15 |
+| `tests/integration/webhook.test.ts` | 20 |
 | `tests/integration/ai-credits.test.ts` | 9 |
 | `tests/integration/services.test.ts` | 2 |
-| **Total** | **162 passed, 0 failed, 0 skipped** |
+| **Total** | **168 passed, 0 failed, 0 skipped** |
 
-Coverage of `src/lib/**` and `src/app/api/**`: lines 99.03 %, statements 97.97 %, functions
-100 %, branches 93.15 %. Pages and server actions are covered by the Playwright tests instead.
+Coverage of `src/lib/**` and `src/app/api/**`: lines 99.00 %, statements 97.94 %, functions
+100 %, branches 93.01 %. Pages and server actions are covered by the Playwright tests instead.
 
 Playwright, 8 tests: `saas-flow.spec.ts` (the full sign-up → Checkout → AI flow, an outsider
 getting a 404 for another organization, the login redirect for signed-out visitors),
