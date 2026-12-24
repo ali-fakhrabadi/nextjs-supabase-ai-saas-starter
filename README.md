@@ -8,7 +8,7 @@ reviewed and tested:
 - **Next.js 16 (App Router, TypeScript):** server components and server actions, no client-side
   database access.
 - **Supabase, self-hosted:** GoTrue for auth, PostgREST, and Postgres with **Row Level Security
-  on every table**, column-level grants and audited `SECURITY DEFINER` functions. 32 integration
+  on every table**, column-level grants and audited `SECURITY DEFINER` functions. 40 integration
   tests try to cross the tenant boundary and fail.
 - **Organizations:** owner, admin and member roles; invitations by hashed one-time token.
 - **Stripe (test mode):** subscription Checkout, the customer portal, and a **signed webhook**
@@ -16,7 +16,7 @@ reviewed and tested:
 - **A real AI feature:** note summaries with action items, through any OpenAI-compatible
   endpoint (OpenAI, Ollama, vLLM). Gated by plan, with per-user monthly and per-minute limits
   enforced in Postgres, so concurrent requests cannot overshoot.
-- **Quality:** 107 unit and integration tests, Playwright end-to-end, GitHub Actions, Trivy,
+- **Quality:** 162 unit and integration tests, Playwright end-to-end, GitHub Actions, Trivy,
   gitleaks, a non-root read-only Docker image, and Lighthouse 100 on the public pages.
 
 The demo app is "NoteFlow AI": team notes that summarize themselves.
@@ -30,15 +30,16 @@ redirect the way Stripe does, by sending the signed webhook events and returning
 
 ## Results
 
-Measured on 2026-12-17. CI numbers come from GitHub Actions; lab numbers from a 10 vCPU VM
+Tests and coverage measured on 2026-12-24, everything else on 2026-12-17 with version 1.0.0. CI
+numbers come from GitHub Actions; lab numbers from a 10 vCPU VM
 running the Compose stack, with the model on a second CPU-only server.
 
 | What | Result | Source |
 |---|---|---|
-| Unit tests | 53 passed | `tests/unit`, CI job "Lint, types, unit tests, build" |
-| Integration tests (real Postgres, GoTrue, PostgREST, stripe-mock) | 54 passed, 32 of them RLS and grants | `tests/integration`, CI job "Integration ... and Playwright e2e" |
-| Line coverage of `src/lib` and `src/app/api` | 88.51 % (branches 80.91 %) | `vitest --coverage`, same in CI and lab |
-| Playwright e2e (sign-up, Checkout, AI summary, tenant isolation) | 3 passed in CI (fake LLM); 5 of 5 runs passed in the lab with Llama 3.1 | `e2e/saas-flow.spec.ts` |
+| Unit tests | 96 passed | `tests/unit`, CI job "Lint, types, unit tests, build" |
+| Integration tests (real Postgres, GoTrue, PostgREST, stripe-mock) | 66 passed, 40 of them RLS and grants | `tests/integration`, CI job "Integration ... and Playwright e2e" |
+| Line coverage of `src/lib` and `src/app/api` | 99.03 % (branches 93.15 %) | `vitest --coverage` in CI |
+| Playwright e2e (sign-up, e-mail confirmation, password reset, Checkout, AI summary, roles, tenant isolation) | 8 passed in CI (fake LLM and mailbox); version 1.0.0 also passed 5 of 5 runs in the lab with Llama 3.1 | `e2e/` |
 | AI summary latency, Llama 3.1 8B Q4 on CPU (Ollama 0.12.9, 8 threads) | first request 24.2 s, next four 8.8 to 9.6 s; 156 prompt and 48 to 51 completion tokens | `ai_usage.latency_ms` of the 5 lab e2e runs |
 | Stripe webhook, 300 signed events in sequence (verify, look up, write) | p50 17.2 ms, p95 27.3 ms, p99 36.6 ms, 0 failures | [`docs/results/webhook-latency.json`](docs/results/webhook-latency.json), `scripts/bench-webhook.mjs` |
 | Lighthouse 13.9 on `/` and `/login`, mobile and desktop | 100 in all four categories on all four runs; mobile LCP 0.77 to 0.80 s | [`docs/results/lighthouse.jsonl`](docs/results/lighthouse.jsonl) |

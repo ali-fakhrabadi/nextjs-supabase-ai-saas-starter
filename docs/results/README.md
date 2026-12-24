@@ -1,6 +1,8 @@
 # Measured results
 
-All numbers were measured on 2026-12-17. Nothing on this page is an estimate.
+Tests and coverage were measured on 2026-12-24 in CI. The AI, webhook, Lighthouse and image numbers
+were measured on 2026-12-17 with version 1.0.0 and not repeated since. Nothing on this page is an
+estimate.
 
 ## Environment
 
@@ -16,21 +18,25 @@ All numbers were measured on 2026-12-17. Nothing on this page is an estimate.
 
 | File | Tests |
 |---|---|
-| `tests/unit/ai.test.ts` | 22 |
-| `tests/unit/config.test.ts` | 16 |
-| `tests/unit/stripe.test.ts` | 14 |
+| `tests/unit/ai.test.ts` | 29 |
+| `tests/unit/config.test.ts` | 18 |
+| `tests/unit/stripe.test.ts` | 17 |
+| `tests/unit/checkout.test.ts` | 16 |
+| `tests/unit/auth.test.ts` | 15 |
 | `tests/unit/health.test.ts` | 1 |
-| `tests/integration/rls.test.ts` | 32 |
-| `tests/integration/webhook.test.ts` | 13 |
-| `tests/integration/ai-credits.test.ts` | 7 |
+| `tests/integration/rls.test.ts` | 40 |
+| `tests/integration/webhook.test.ts` | 15 |
+| `tests/integration/ai-credits.test.ts` | 9 |
 | `tests/integration/services.test.ts` | 2 |
-| **Total** | **107 passed, 0 failed, 0 skipped** |
+| **Total** | **162 passed, 0 failed, 0 skipped** |
 
-Coverage of `src/lib/**` and `src/app/api/**`: lines 88.51 %, statements 85.88 %, functions
-92.3 %, branches 80.91 %. Pages and server actions are covered by the Playwright tests instead.
+Coverage of `src/lib/**` and `src/app/api/**`: lines 99.03 %, statements 97.97 %, functions
+100 %, branches 93.15 %. Pages and server actions are covered by the Playwright tests instead.
 
-Playwright (`e2e/saas-flow.spec.ts`), 3 tests: the full sign-up → Checkout → AI flow, an
-outsider getting a 404 for another organization, and the login redirect for signed-out visitors.
+Playwright, 8 tests: `saas-flow.spec.ts` (the full sign-up → Checkout → AI flow, an outsider
+getting a 404 for another organization, the login redirect for signed-out visitors),
+`auth.spec.ts` (password reset by e-mail, session cookie, roles and forms) and
+`confirm-email.spec.ts`, which CI runs a second time against GoTrue with confirmation switched on.
 
 ## AI summaries with a real model (lab)
 
